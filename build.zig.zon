@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: BSD-2-Clause
+
+.{
+    .name = .fluxion_import,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.0",
+    .fingerprint = 0x5bbdbe09f90e45f8,
+    .dependencies = .{
+        // fluxion_basics.h: the export macros the C header uses.
+        .fluxion_foundation = .{
+            .url = "git+https://github.com/kisstp2006/fluxion-foundation#e6d840da6883e2604f55a140177b3cc8814498c1",
+            .hash = "fluxion_foundation-0.1.0-mkzx8FxDAAC21koYy6Gfa0wpFwQV0-8AuOrBLZsegVpZ",
+        },
+
+        // The pictures a model holds - PNG, JPEG, TGA, BMP, QOI, HDR -
+        // decoded before they are compressed. Its C core is compiled into
+        // this library, not exported from it.
+        .fluxion_image = .{
+            .url = "git+https://github.com/kisstp2006/fluxion-image#50e511538335205921a1d2a39de845b558e30de0",
+            .hash = "fluxion_image-0.3.0-fyJkdfFCCAD-PH-wvmp4_addvb1GT3TlWExxAjXJUqIS",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "Code",
+        "UnitTests",
+        "Data",
+        "Tools",
+        "bench",
+        "README.md",
+        "LICENSE",
+    },
+}

@@ -1,0 +1,11 @@
+# Every text file is LF in the repository and in a checkout: `zig fmt --check`
+# fails on CRLF source, and core.autocrlf=true would otherwise hand a fresh
+# Windows clone CRLF files. An ASCII FBX is text and kept as Blender's tool
+# wrote it; the binary test models are never touched.
+* text=auto eol=lf
+*.fbx -text
+*_ascii.fbx text eol=lf
+*.glb binary
+*.vrm binary
+*.vrma binary
+*.png binary

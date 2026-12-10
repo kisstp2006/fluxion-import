@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Fluxion.Import</PackageId>
+    <Version>0.1.0</Version>
+    <Description>C# API for the Fluxion Import C core: glTF, VRM, VRM animations and FBX read into one scene, with meshlets, cluster levels, toon data, BC pictures and .anim clip libraries made at import.</Description>
+    <FluxionImportRuntimeDir Condition="'$(FluxionImportRuntimeDir)' == ''">$(MSBuildThisFileDirectory)../../../../../zig-out/runtimes</FluxionImportRuntimeDir>
+    <FluxionImportNativeDir Condition="'$(FluxionImportNativeDir)' == '' and '$(RuntimeIdentifier)' != '' and Exists('$(FluxionImportRuntimeDir)/$(RuntimeIdentifier)/native')">$(FluxionImportRuntimeDir)/$(RuntimeIdentifier)/native</FluxionImportNativeDir>
+    <FluxionImportNativeDir Condition="'$(FluxionImportNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../../../zig-out/bin</FluxionImportNativeDir>
+    <FluxionImportNativeDir Condition="'$(FluxionImportNativeDir)' == ''">$(MSBuildThisFileDirectory)../../../../../zig-out/lib</FluxionImportNativeDir>
+    <!-- A relative one is where the build was started from, as `zig build test-managed` passes it. -->
+    <_FluxionImportNativeDir>$(FluxionImportNativeDir)</_FluxionImportNativeDir>
+    <_FluxionImportNativeDir Condition="!$([System.IO.Path]::IsPathRooted('$(FluxionImportNativeDir)'))">$([System.IO.Path]::Combine('$(MSBuildStartupDirectory)', '$(FluxionImportNativeDir)'))</_FluxionImportNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.Numerics" />
+    <None Condition="'$(TargetPlatformIdentifier)' != 'android'" Include="$(_FluxionImportNativeDir)/*fluxion_import.so;$(_FluxionImportNativeDir)/*fluxion_import.dylib;$(_FluxionImportNativeDir)/*fluxion_import.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="buildTransitive/Fluxion.Import.targets" Pack="true" PackagePath="buildTransitive/Fluxion.Import.targets" />
+    <None Include="$(FluxionImportRuntimeDir)/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
