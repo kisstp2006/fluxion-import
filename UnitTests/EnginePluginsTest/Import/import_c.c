@@ -568,7 +568,8 @@ static void check_levels(const fx_import_mesh *mesh, uint32_t level_zero_triangl
         FX_REQUIRE(meshlet->group < mesh->meshlet_group_count);
         const fx_import_meshlet_group *group = &mesh->meshlet_groups[meshlet->group];
         FX_CHECK(index >= group->first_meshlet && index < group->first_meshlet + group->meshlet_count);
-        FX_CHECK(group->level == meshlet->level && group->error == meshlet->parent_error);
+        /* A meshlet whose group could not be simplified enough is grouped again, otherwise, at a later level. */
+        FX_CHECK(group->level >= meshlet->level && group->error == meshlet->parent_error);
         if (meshlet->level == 0) {
             bad_sources += meshlet->source != FX_IMPORT_NO_GROUP || meshlet->lod_error != 0;
             continue;

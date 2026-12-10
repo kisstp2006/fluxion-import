@@ -265,7 +265,9 @@ public struct Meshlet
     private readonly Vector3 _padding;
 }
 
-/// <summary>Meshlets of one level simplified together into the next.</summary>
+/// <summary>Meshlets simplified together into the next level: its <see cref="Level"/> is the round they were simplified
+/// in, at or above each of theirs, as a group that would not simplify enough has its meshlets grouped again with others
+/// later.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct MeshletGroup
 {

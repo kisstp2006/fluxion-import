@@ -191,7 +191,12 @@ typedef struct fx_import_morph {
  * lod_radius, and is in the group `group`, whose error and sphere are its
  * parent_error, parent_center and parent_radius. A frame draws a meshlet
  * where its lod_error is small enough on screen and its parent_error is
- * not; a group nothing coarser was made from has an error of FLT_MAX.
+ * not; a group nothing coarser was made from has an error of FLT_MAX. An
+ * error is a distance in the mesh's units: how far, on average by area, the
+ * simplified surface may be from the one it replaces. A group whose
+ * triangles would not simplify enough is not kept; its meshlets are grouped
+ * again with others at a later level, so a group's level may be above its
+ * meshlets'.
  * Errors grow from a group to every group made from it, and each group's
  * sphere holds those of the groups it was made from, so exactly one of
  * each overlapping set is drawn, however near each part of it is.
@@ -231,7 +236,8 @@ typedef struct fx_import_meshlet {
     float padding[3];
 } fx_import_meshlet;
 
-/* Meshlets simplified together: what a cluster LOD page streams. */
+/* Meshlets simplified together: what a cluster LOD page streams. Its level
+ * is the round it was simplified in, at or above each of its meshlets'. */
 typedef struct fx_import_meshlet_group {
     uint32_t first_meshlet;
     uint32_t meshlet_count;

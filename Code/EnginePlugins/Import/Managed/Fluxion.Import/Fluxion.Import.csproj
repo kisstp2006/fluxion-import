@@ -7,7 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Fluxion.Import</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Description>C# API for the Fluxion Import C core: glTF, VRM, VRM animations and FBX read into one scene, with meshlets, cluster levels, toon data, BC pictures and .anim clip libraries made at import.</Description>
     <FluxionImportRuntimeDir Condition="'$(FluxionImportRuntimeDir)' == ''">$(MSBuildThisFileDirectory)../../../../../zig-out/runtimes</FluxionImportRuntimeDir>
     <FluxionImportNativeDir Condition="'$(FluxionImportNativeDir)' == '' and '$(RuntimeIdentifier)' != '' and Exists('$(FluxionImportRuntimeDir)/$(RuntimeIdentifier)/native')">$(FluxionImportRuntimeDir)/$(RuntimeIdentifier)/native</FluxionImportNativeDir>

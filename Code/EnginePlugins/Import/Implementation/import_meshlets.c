@@ -2,23 +2,27 @@
 
 /* A mesh cut into meshlets, each of one surface, grown triangle by
  * triangle from those that bring the fewest new vertices; and the cluster
- * LOD hierarchy over them: meshlets grouped by place until a group has
- * triangles enough to halve, each group's triangles simplified to half by
- * collapsing edges onto the mesh's own vertices with the least quadric
- * error - its border kept, so groups meet without a crack - and cut into
- * the next level's meshlets.
+ * LOD hierarchy over them. Meshlets are grouped by the places they share:
+ * each group is started at the first meshlet left in space order and grown
+ * by the one sharing the most with it, until it has triangles enough to
+ * halve. Each group's triangles are simplified to half by collapsing edges
+ * onto the mesh's own vertices with the least quadric error - the mean
+ * squared distance, by area, from the planes a vertex has taken in, so that
+ * an error is a distance - with its border kept, so groups meet without a
+ * crack, and cut into the next level's meshlets. A group that cannot be
+ * simplified enough is tried again at the next level, grouped otherwise.
  *
  * Growing and simplifying see the surface rather than its vertices:
  * vertices at one place are one corner of it, so triangles that meet only
  * at a place are neighbours, and an edge split only for its normals - a
  * hard edge, or a mesh written flat - is collapsed across like any other,
  * each corner of what is left taking the vertex there whose normal is
- * nearest its triangle's own. A seam of the pictures is kept: the vertices on each side of it move
- * only along it, each side onto its own side. A morphed mesh's collapses
- * cost what the morphs would move the two ends apart, so its coarser levels
- * keep what a morph moves and still move with it; a skinned one never
- * joins vertices whose bones differ, so no triangle stretches across a
- * joint. */
+ * nearest its triangle's own. A seam of the pictures is kept: the vertices
+ * on each side of it move only along it, each side onto its own side. A
+ * morphed mesh's collapses cost what the morphs would move the two ends
+ * apart, so its coarser levels keep what a morph moves and still move with
+ * it; a skinned one never joins vertices whose bones differ, so no triangle
+ * stretches across a joint. */
 
 #include <float.h>
 
@@ -30,6 +34,12 @@ enum {
     /* A group takes meshlets until it has more triangles than this, or this many meshlets. */
     GROUP_TRIANGLES = 3 * FX_IMPORT_MESHLET_TRIANGLES,
     GROUP_MOST = 16,
+    /* How many groups a meshlet is tried in that cannot be simplified enough before it is left as it is. */
+    MOST_TRIES = 2,
+    /* Where a pending meshlet's tries are kept, above its index. */
+    TRIES_SHIFT = 30,
+    /* The most meshlets a place joins as neighbours: a fan's middle, shared by more, joins none. */
+    PLACE_MEETS = 32,
     MAX_LEVELS = 16,
     /* The most sides of the pictures' seams one corner of a collapse may have. */
     MAX_WEDGES = 8,
@@ -286,32 +296,34 @@ static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, g
 
 /* -------------------------------------------------------------- simplifying */
 
-/* A plane's quadric: the squared distance to it, as ten numbers. */
+/* Planes' quadric: the squared distance to them, each weighed by its triangle's area, as ten numbers, and the weight
+ * of them all. */
 typedef struct quadric {
-    double a2, ab, ac, ad, b2, bc, bd, c2, cd, d2;
+    double a2, ab, ac, ad, b2, bc, bd, c2, cd, d2, weight;
 } quadric;
 
-static void quadric_add_plane(quadric *into, vec3 normal, float distance)
+static void quadric_add_plane(quadric *into, vec3 normal, float distance, float weight)
 {
-    double a = normal.x, b = normal.y, c = normal.z, d = distance;
-    into->a2 += a * a, into->ab += a * b, into->ac += a * c, into->ad += a * d;
-    into->b2 += b * b, into->bc += b * c, into->bd += b * d;
-    into->c2 += c * c, into->cd += c * d, into->d2 += d * d;
+    double a = normal.x, b = normal.y, c = normal.z, d = distance, w = weight;
+    into->a2 += w * a * a, into->ab += w * a * b, into->ac += w * a * c, into->ad += w * a * d;
+    into->b2 += w * b * b, into->bc += w * b * c, into->bd += w * b * d;
+    into->c2 += w * c * c, into->cd += w * c * d, into->d2 += w * d * d, into->weight += w;
 }
 
 static void quadric_add(quadric *into, const quadric *other)
 {
     into->a2 += other->a2, into->ab += other->ab, into->ac += other->ac, into->ad += other->ad;
     into->b2 += other->b2, into->bc += other->bc, into->bd += other->bd;
-    into->c2 += other->c2, into->cd += other->cd, into->d2 += other->d2;
+    into->c2 += other->c2, into->cd += other->cd, into->d2 += other->d2, into->weight += other->weight;
 }
 
+/* The squared distance from the planes, on average by area: however many were added, a distance. */
 static double quadric_error(const quadric *held, vec3 at)
 {
     double x = at.x, y = at.y, z = at.z;
     double value = held->a2 * x * x + 2 * held->ab * x * y + 2 * held->ac * x * z + 2 * held->ad * x + held->b2 * y * y + 2 * held->bc * y * z +
                    2 * held->bd * y + held->c2 * z * z + 2 * held->cd * z + held->d2;
-    return value > 0 ? value : 0;
+    return value > 0 && held->weight > 0 ? value / held->weight : 0;
 }
 
 typedef struct collapse {
@@ -501,9 +513,10 @@ static uint32_t simplify(import_context *context, const fx_import_mesh *mesh, co
         const uint32_t *corner = corners + triangle * 3;
         vec3 a = v3_load(positions + (size_t)mesh_vertex[corner[0]] * 3), b = v3_load(positions + (size_t)mesh_vertex[corner[1]] * 3),
              c = v3_load(positions + (size_t)mesh_vertex[corner[2]] * 3);
-        vec3 normal = v3_norm_or(v3_cross(v3_sub(b, a), v3_sub(c, a)), v3(0, 0, 0));
+        vec3 cross = v3_cross(v3_sub(b, a), v3_sub(c, a));
+        vec3 normal = v3_norm_or(cross, v3(0, 0, 0));
         if (normal.x == 0 && normal.y == 0 && normal.z == 0) continue;
-        for (uint32_t at = 0; at < 3; at++) quadric_add_plane(&quadrics[class_of[corner[at]]], normal, -v3_dot(normal, a));
+        for (uint32_t at = 0; at < 3; at++) quadric_add_plane(&quadrics[class_of[corner[at]]], normal, -v3_dot(normal, a), v3_length(cross));
     }
     /* Where each vertex goes, whether its class is gone, how far morphs have it wrong already. */
     uint32_t *remap = SCRATCH_ARRAY(context, uint32_t, count);
@@ -668,6 +681,105 @@ static int by_key(const void *first, const void *second)
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
+static int by_word(const void *first, const void *second)
+{
+    uint64_t a = *(const uint64_t *)first, b = *(const uint64_t *)second;
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/* Groups meshlets that hold together, so that little of each group is border and kept: each is started at the first
+ * left in order and grown by the one sharing the most places with it (the first in order of those that share as many,
+ * or the first left where none does) until there are triangles enough to halve. order comes back group by group, the
+ * groups' sizes in sizes; the number of groups is returned. */
+static uint32_t group_by_places(import_context *context, const fx_import_meshlet *meshlets, const uint32_t *meshlet_vertices,
+                                const uint32_t *place, ordered *order, uint32_t count, uint32_t *sizes)
+{
+    /* Each meshlet's places, sorted, so that the meshlets meeting at a place are side by side. */
+    uint32_t corner_total = 0;
+    for (uint32_t at = 0; at < count; at++) corner_total += meshlets[order[at].meshlet].vertex_count;
+    uint64_t *corners = SCRATCH_ARRAY(context, uint64_t, corner_total + 1);
+    uint32_t written = 0;
+    for (uint32_t at = 0; at < count; at++) {
+        const fx_import_meshlet *meshlet = &meshlets[order[at].meshlet];
+        for (uint32_t vertex = 0; vertex < meshlet->vertex_count; vertex++)
+            corners[written++] = (uint64_t)place[meshlet_vertices[meshlet->vertex_offset + vertex]] << 32 | at;
+    }
+    qsort(corners, written, sizeof(uint64_t), by_word);
+    /* Every two meshlets meeting at a place, each way, once for each place they share. */
+    list pairs = { 0 };
+    uint32_t *meeting = SCRATCH_ARRAY(context, uint32_t, PLACE_MEETS);
+    for (uint32_t first = 0, last; first < written; first = last) {
+        uint32_t meets = 0;
+        for (last = first; last < written && corners[last] >> 32 == corners[first] >> 32; last++) {
+            uint32_t meshlet = (uint32_t)corners[last];
+            if (meets > 0 && meeting[meets - 1] == meshlet) continue;
+            if (meets < PLACE_MEETS) meeting[meets] = meshlet;
+            meets++;
+        }
+        if (meets > PLACE_MEETS) continue;
+        for (uint32_t one = 0; one < meets; one++)
+            for (uint32_t other = 0; other < meets; other++)
+                if (one != other) *LIST_PUSH(context->scratch, &pairs, uint64_t) = (uint64_t)meeting[one] << 32 | meeting[other];
+    }
+    /* Each meshlet's neighbours and how many places it shares with each: a run of the sorted pairs. */
+    uint64_t *pair = LIST_AT(pairs, uint64_t);
+    qsort(pair, pairs.count, sizeof(uint64_t), by_word);
+    uint32_t *starts = SCRATCH_ARRAY(context, uint32_t, count + 1);
+    uint32_t *neighbour = SCRATCH_ARRAY(context, uint32_t, pairs.count + 1);
+    uint32_t *shared = SCRATCH_ARRAY(context, uint32_t, pairs.count + 1);
+    memset(starts, 0, sizeof(uint32_t) * (count + 1));
+    uint32_t unique = 0;
+    for (uint32_t at = 0; at < pairs.count; at++) {
+        if (at > 0 && pair[at] == pair[at - 1]) {
+            shared[unique - 1]++;
+            continue;
+        }
+        neighbour[unique] = (uint32_t)pair[at];
+        shared[unique++] = 1;
+        starts[(pair[at] >> 32) + 1]++;
+    }
+    for (uint32_t at = 0; at < count; at++) starts[at + 1] += starts[at];
+
+    uint32_t *score = SCRATCH_ARRAY(context, uint32_t, count);
+    uint8_t *taken = SCRATCH_ARRAY(context, uint8_t, count);
+    uint32_t *candidates = SCRATCH_ARRAY(context, uint32_t, count);
+    ordered *grouped = SCRATCH_ARRAY(context, ordered, count);
+    memset(score, 0, sizeof(uint32_t) * count);
+    memset(taken, 0, count);
+    uint32_t group_count = 0, placed = 0, first_left = 0;
+    while (placed < count) {
+        while (taken[first_left]) first_left++;
+        uint32_t member = first_left, members = 0, triangles = 0, candidate_count = 0;
+        for (;;) {
+            taken[member] = 1;
+            grouped[placed++] = order[member];
+            members++;
+            triangles += meshlets[order[member].meshlet].triangle_count;
+            if (members >= GROUP_MOST || triangles > GROUP_TRIANGLES || placed == count) break;
+            for (uint32_t at = starts[member]; at < starts[member + 1]; at++) {
+                uint32_t near = neighbour[at];
+                if (taken[near]) continue;
+                if (score[near] == 0) candidates[candidate_count++] = near;
+                score[near] += shared[at];
+            }
+            uint32_t best = UINT32_MAX;
+            for (uint32_t at = 0; at < candidate_count; at++) {
+                uint32_t near = candidates[at];
+                if (!taken[near] && (best == UINT32_MAX || score[near] > score[best] || (score[near] == score[best] && near < best))) best = near;
+            }
+            if (best == UINT32_MAX) {
+                while (taken[first_left]) first_left++;
+                best = first_left;
+            }
+            member = best;
+        }
+        for (uint32_t at = 0; at < candidate_count; at++) score[candidates[at]] = 0;
+        sizes[group_count++] = members;
+    }
+    memcpy(order, grouped, sizeof(ordered) * count);
+    return group_count;
+}
+
 /* Each vertex's part: its strongest bone, where the mesh is skinned. */
 static uint32_t *parts_of(import_context *context, const fx_import_mesh *mesh)
 {
@@ -711,33 +823,48 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
         uint32_t level_start = out.meshlets.count;
         grow_meshlets(context, mesh, &grow, mesh->indices + run->first_index, run->index_count / 3, surface, 0, &out);
         uint32_t level = 0;
+        /* The meshlets to group: those made last, and those of a group that could not be simplified enough, which are
+         * tried again among them, grouped otherwise. */
+        list pending = { 0 };
+        for (uint32_t at = level_start; at < out.meshlets.count; at++) *LIST_PUSH(context->scratch, &pending, uint32_t) = at;
         /* Coarser and coarser, while there is more than one meshlet to group. */
         while (levels && level + 1 < MAX_LEVELS) {
-            uint32_t level_end = out.meshlets.count, count = level_end - level_start;
+            uint32_t count = pending.count;
             if (count <= 1) break;
+            /* Each pending meshlet's index, and its tries by its index. */
+            uint32_t *grouping = LIST_AT(pending, uint32_t);
+            uint32_t made_before = out.meshlets.count;
+            uint8_t *tries = SCRATCH_ARRAY(context, uint8_t, made_before);
+            for (uint32_t at = 0; at < count; at++) {
+                tries[grouping[at] & ((1u << TRIES_SHIFT) - 1)] = (uint8_t)(grouping[at] >> TRIES_SHIFT);
+                grouping[at] &= (1u << TRIES_SHIFT) - 1;
+            }
+            list next = { 0 };
             ordered *order = SCRATCH_ARRAY(context, ordered, count);
             fx_import_meshlet *meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
             vec3 low = v3(FLT_MAX, FLT_MAX, FLT_MAX), high = v3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
             for (uint32_t at = 0; at < count; at++) {
-                vec3 center = v3_load(meshlets[level_start + at].center);
+                vec3 center = v3_load(meshlets[grouping[at]].center);
                 low = v3_min(low, center), high = v3_max(high, center);
             }
             vec3 extent = v3_sub(high, low);
             float largest = maxf(extent.x, maxf(extent.y, extent.z));
             float scale = largest > 0 ? 2097151.0f / largest : 0;
             for (uint32_t at = 0; at < count; at++) {
-                vec3 place = v3_scale(v3_sub(v3_load(meshlets[level_start + at].center), low), scale);
+                vec3 place = v3_scale(v3_sub(v3_load(meshlets[grouping[at]].center), low), scale);
                 order[at].key = spread_bits((uint32_t)place.x) | spread_bits((uint32_t)place.y) << 1 | spread_bits((uint32_t)place.z) << 2;
-                order[at].meshlet = level_start + at;
+                order[at].meshlet = grouping[at];
             }
             qsort(order, count, sizeof(ordered), by_key);
+            /* Groups with triangles enough to halve: a mesh written flat has small meshlets. */
+            uint32_t *sizes = SCRATCH_ARRAY(context, uint32_t, count);
+            uint32_t group_total = group_by_places(context, meshlets, LIST_AT(out.vertices, uint32_t), welded.place, order, count, sizes);
             bool coarser = false;
-            for (uint32_t start = 0, members = 0; start < count; start += members) {
-                /* Meshlets in order until there are triangles enough to halve: a mesh written flat has small ones. */
+            for (uint32_t which = 0, start = 0, members = 0; which < group_total; start += members, which++) {
+                members = sizes[which];
                 uint32_t triangle_total = 0;
                 meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
-                for (members = 0; start + members < count && members < GROUP_MOST && triangle_total <= GROUP_TRIANGLES; members++)
-                    triangle_total += meshlets[order[start + members].meshlet].triangle_count;
+                for (uint32_t at = 0; at < members; at++) triangle_total += meshlets[order[start + at].meshlet].triangle_count;
                 /* The group's triangles, as mesh vertices; its sphere and error round its meshlets'. */
                 float group_error = 0, group_center[3], group_radius;
                 memcpy(group_center, meshlets[order[start].meshlet].lod_center, sizeof group_center);
@@ -802,6 +929,13 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                 uint32_t left = simplify(context, mesh, moves.first != NULL ? &moves : NULL, &local, corners, triangle_count, triangle_count / 2, &simplified_error);
                 for (uint32_t at = 0; at < left * 3; at++) corners[at] = mesh_vertex[corners[at]];
                 clear_local(map);
+                if ((float)left > MOST_KEPT * (float)triangle_count || left == 0) {
+                    for (uint32_t at = 0; at < members; at++) {
+                        uint32_t member = order[start + at].meshlet, tried = tries[member] + 1u;
+                        if (tried < MOST_TRIES) *LIST_PUSH(context->scratch, &next, uint32_t) = member | tried << TRIES_SHIFT;
+                    }
+                    continue;
+                }
 
                 fx_import_meshlet_group *group = LIST_PUSH(context->scratch, &groups, fx_import_meshlet_group);
                 uint32_t group_index = groups.count - 1;
@@ -810,9 +944,8 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                 group->meshlet_count = members;
                 memcpy(group->center, group_center, sizeof group_center);
                 group->radius = group_radius;
-                bool stuck = (float)left > MOST_KEPT * (float)triangle_count || left == 0;
                 /* An error that grows from each level to the next, so one of each overlap is drawn. */
-                float error = stuck ? FLT_MAX : maxf(group_error + simplified_error, nextafterf(group_error, FLT_MAX));
+                float error = maxf(group_error + simplified_error, nextafterf(group_error, FLT_MAX));
                 group->error = error;
                 meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
                 for (uint32_t at = 0; at < members; at++) {
@@ -822,11 +955,11 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                     memcpy(member->parent_center, group_center, sizeof group_center);
                     member->parent_radius = group_radius;
                 }
-                if (stuck) continue;
                 uint32_t made_from = out.meshlets.count;
                 grow_meshlets(context, mesh, &grow, corners, left, surface, level + 1, &out);
                 meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
                 for (uint32_t at = made_from; at < out.meshlets.count; at++) {
+                    *LIST_PUSH(context->scratch, &next, uint32_t) = at;
                     meshlets[at].source = group_index;
                     meshlets[at].lod_error = error;
                     memcpy(meshlets[at].lod_center, group_center, sizeof group_center);
@@ -834,16 +967,16 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                 }
                 coarser = true;
             }
-            level_start = level_end;
+            pending = next;
             if (!coarser) break;
             level++;
             level_count = max_u32(level_count, level + 1);
         }
-        /* The coarsest meshlets, which nothing replaces: a group of their own. */
+        /* The meshlets nothing replaces, the coarsest and those no group of theirs could simplify: a group of their own. */
         uint32_t end = out.meshlets.count;
         fx_import_meshlet *meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
         uint32_t loose = 0;
-        for (uint32_t at = level_start; at < end; at++) loose += meshlets[at].group == NOT_LOCAL && meshlets[at].level == level;
+        for (uint32_t at = level_start; at < end; at++) loose += meshlets[at].group == NOT_LOCAL;
         if (loose > 0) {
             fx_import_meshlet_group *group = LIST_PUSH(context->scratch, &groups, fx_import_meshlet_group);
             uint32_t group_index = groups.count - 1;
@@ -854,7 +987,7 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
             meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
             for (uint32_t at = level_start; at < end; at++) {
                 fx_import_meshlet *member = &meshlets[at];
-                if (member->level != level || member->group != NOT_LOCAL) continue;
+                if (member->group != NOT_LOCAL) continue;
                 member->group = group_index;
                 memcpy(member->parent_center, member->lod_center, sizeof member->parent_center);
                 member->parent_radius = member->lod_radius;

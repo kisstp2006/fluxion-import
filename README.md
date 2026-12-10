@@ -21,7 +21,7 @@ it while it runs:
 | Made | |
 | --- | --- |
 | Meshlets | At most 64 vertices and 124 triangles of one surface, with a bounding sphere and a cone for culling. |
-| Cluster levels | Meshlets grouped by where they are until a group has triangles enough to halve, simplified together - across hard edges, flat normals and blend shapes, keeping the pictures' seams - and cut again, level after level, each with its error, rising as it coarsens, and the group it was made from, so a renderer can stream a group at a time. |
+| Cluster levels | Meshlets grouped with the neighbours they share the most corners with until a group has triangles enough to halve, simplified together - across hard edges, flat normals and blend shapes, keeping the pictures' seams - and cut again, level after level, each with its error, a distance rising as it coarsens, and the group it was made from, so a renderer can stream a group at a time; a group that will not simplify is tried again with others at the next level. |
 | Toon data | Outline normals smoothed across seams, an avatar's face, face details, hair and body told apart, its head fitted with an ellipsoid and the face's normals bent round it. |
 | Pictures | Decoded, mipped and compressed: colour and data to BC7, a normal map to BC5, light past one to BC6H; halved until they fit a size, where one is given. A DDS picture's BC1, BC3, BC4, BC5, BC6H or BC7 blocks are kept as they are, with its mips. |
 | Clips | The animations as an `.anim` library, the same kind of asset as one keyed by hand: bone, morph, humanoid and expression tracks, a cubic spline sampled into straight keys, and the keys a straight line would give dropped where asked. |
@@ -137,10 +137,16 @@ triangles, beside them:
 
 | | Meshlets | Levels and toon data | Pictures with mips | Compressed |
 | --- | --- | --- | --- | --- |
-| PlayerCharacter | 128.5 | 652.6 | 404.8 | 3066.7 |
-| FuntimeFreddy | 284.7 | 1512.5 | | |
-| FuntimeAuditorium | 66.8 | 640.4 | 1657.7 | 12370.3 |
-| Bistro, exterior | 938.1 | 9067.7 | | |
+| PlayerCharacter | 149.2 | 1107.4 | 467.3 | 3604.8 |
+| FuntimeFreddy | 342.0 | 2662.4 | | |
+| FuntimeAuditorium | 83.6 | 939.6 | 1964.7 | 13969.9 |
+| Bistro, exterior | 1224.5 | 13799.4 | | |
+
+The levels take about half as long again as they did before 0.2.1, which
+groups meshlets by the corners they share and tries a group that will not
+simplify again with others, so that the levels go on down to a handful of
+meshlets where they used to stop at the first group stuck; trying again is
+not what costs, as levels made without it take as long.
 
 That is one thread. Each mesh's levels are work of its own:
 `fx_import_process_mesh` makes them for as many meshes at once as there are
