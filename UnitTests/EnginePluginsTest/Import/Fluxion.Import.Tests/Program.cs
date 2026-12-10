@@ -194,6 +194,56 @@ foreach (var scene in new[] { "static", "skinned", "morphs", "animated" })
     True(borrowed.Meshes[0].Positions[2] == new Vector3(0, 1, 0), "a model read from borrowed bytes");
 }
 
+// A mesh made in code - a sphere, as the engine makes one - with its cluster levels: every coarser meshlet made from a
+// group a level finer, with an error above that group's, and refusals of what makes no mesh.
+{
+    const int Segments = 64, Rings = 32;
+    var positions = new Vector3[(Segments + 1) * (Rings + 1)];
+    var uvs = new Vector2[positions.Length];
+    for (var ring = 0; ring <= Rings; ring++)
+        for (var segment = 0; segment <= Segments; segment++)
+        {
+            float polar = MathF.PI * ring / Rings, azimuth = 2 * MathF.PI * segment / Segments;
+            positions[ring * (Segments + 1) + segment] = new Vector3(MathF.Sin(polar) * MathF.Cos(azimuth), MathF.Cos(polar), MathF.Sin(polar) * MathF.Sin(azimuth));
+            uvs[ring * (Segments + 1) + segment] = new Vector2((float)segment / Segments, (float)ring / Rings);
+        }
+    var indices = new List<uint>();
+    for (var ring = 0; ring < Rings; ring++)
+        for (var segment = 0; segment < Segments; segment++)
+        {
+            uint corner = (uint)(ring * (Segments + 1) + segment), below = corner + Segments + 1;
+            indices.AddRange([corner, below, corner + 1, corner + 1, below, below + 1]);
+        }
+    using var model = ImportedModel.FromMesh(positions, positions, uvs, indices.ToArray(), [], ImportFlags.ClusterLod);
+    True(model.Source == ModelSource.Mesh && model.Meshes.Count == 1 && model.Nodes.Count == 0, "a mesh made in code is a scene of one mesh");
+    var mesh = model.Meshes[0];
+    True(mesh.Surfaces.Length == 1 && mesh.Surfaces[0].IndexCount == indices.Count && mesh.Surfaces[0].Material == ImportedModel.None, "one surface");
+    True(mesh.Tangents.Length == positions.Length && mesh.LodLevelCount >= 4, $"tangents and {mesh.LodLevelCount} levels");
+    var groups = mesh.MeshletGroups;
+    var sourced = 0;
+    foreach (var meshlet in mesh.Meshlets)
+    {
+        if (meshlet.Level == 0)
+        {
+            True(meshlet.Source == Meshlet.NoGroup, "a finest meshlet comes from no group");
+            continue;
+        }
+        var source = groups[(int)meshlet.Source];
+        sourced += source.Level + 1 == meshlet.Level && source.Error == meshlet.LodError && source.Error < groups[(int)meshlet.Group].Error ? 1 : 0;
+    }
+    True(sourced == mesh.Meshlets.Length - mesh.Meshlets.ToArray().Count(meshlet => meshlet.Level == 0), "each coarser meshlet's source");
+    Throws(ImportStatus.InvalidArgument, () => ImportedModel.FromMesh(positions, positions, uvs, [0, 1, (uint)positions.Length], [], ImportFlags.Meshlets),
+           "a corner past the vertices");
+    try
+    {
+        ImportedModel.FromMesh(positions, positions.AsSpan(1), [], [0, 1, 2], [], ImportFlags.Meshlets).Dispose();
+        True(false, "normals short of the vertices");
+    }
+    catch (ArgumentException)
+    {
+    }
+}
+
 // Refusals.
 {
     Throws(ImportStatus.UnknownFormat, () => ImportedModel.Read("nothing at all"u8), "nonsense");

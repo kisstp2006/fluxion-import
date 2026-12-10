@@ -75,6 +75,22 @@ macro @expect_excuse(#call, fault wanted)
 	}
 }
 
+fn void a_mesh_made_in_code_is_a_scene() @test
+{
+	// A square of two triangles, facing +z.
+	float[12] positions = { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0 };
+	float[12] normals = { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 };
+	uint[6] indices = { 0, 1, 2, 0, 2, 3 };
+	importer::MeshInput input = { .vertex_count = 4, .index_count = 6, .positions = &positions, .normals = &normals, .indices = &indices };
+	importer::Scene* scene = importer::mesh_scene(&input, importer::CLUSTER_LOD)!!;
+	defer importer::free(scene);
+	assert(scene.source == MESH && scene.mesh_count == 1);
+	importer::Mesh* mesh = &scene.meshes[0];
+	assert(mesh.surface_count == 1 && mesh.meshlet_count == 1 && mesh.meshlets[0].source == importer::NO_GROUP);
+	indices[5] = 4;
+	@expect_excuse(importer::mesh_scene(&input, importer::MESHLETS), importer::INVALID_ARGUMENT);
+}
+
 fn void refusals_are_excuses() @test
 {
 	char[] nonsense = "nothing at all";

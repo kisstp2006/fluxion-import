@@ -304,6 +304,20 @@ internal static unsafe partial class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct MeshInput
+    {
+        internal uint VertexCount;
+        internal uint IndexCount;
+        internal uint SurfaceCount;
+        internal uint Reserved;
+        internal Vector3* Positions;
+        internal Vector3* Normals;
+        internal Vector2* Uv0;
+        internal uint* Indices;
+        internal MeshSurface* Surfaces;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct Scene
     {
         internal uint AbiVersion;
@@ -350,6 +364,10 @@ internal static unsafe partial class Native
     [LibraryImport(Library, EntryPoint = "fx_import_read")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial ImportStatus Read(byte* bytes, nuint size, Options* options, Scene** scene);
+
+    [LibraryImport(Library, EntryPoint = "fx_import_mesh_scene")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial ImportStatus MeshScene(MeshInput* input, uint flags, Scene** scene);
 
     [LibraryImport(Library, EntryPoint = "fx_import_process_mesh")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

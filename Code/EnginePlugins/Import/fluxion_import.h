@@ -61,7 +61,8 @@ typedef enum fx_import_source {
     FX_IMPORT_SOURCE_GLTF = 0,       /* a .gltf's JSON */
     FX_IMPORT_SOURCE_GLB = 1,        /* .glb, .vrm, .vrma */
     FX_IMPORT_SOURCE_FBX_BINARY = 2,
-    FX_IMPORT_SOURCE_FBX_ASCII = 3
+    FX_IMPORT_SOURCE_FBX_ASCII = 3,
+    FX_IMPORT_SOURCE_MESH = 4        /* a mesh made in code, by fx_import_mesh_scene */
 } fx_import_source;
 
 /* ----------------------------------------------------------------- options */
@@ -185,14 +186,24 @@ typedef struct fx_import_morph {
  * indices of the mesh's vertices.
  *
  * Cluster LOD: the meshlets of every level are in one list, level 0 the
- * mesh itself. A frame draws a meshlet where the error of its own group
- * (error, at the sphere lod_center/lod_radius) is small enough on screen
- * and that of the group it was simplified into (parent_error at
- * parent_center/parent_radius) is not; the coarsest level's parent_error
- * is FLT_MAX. Both errors grow from one level to the next, so exactly one
- * of each overlapping set is drawn. */
+ * mesh itself. A meshlet was simplified from the group `source` (none for
+ * level 0), whose error and sphere are its lod_error, lod_center and
+ * lod_radius, and is in the group `group`, whose error and sphere are its
+ * parent_error, parent_center and parent_radius. A frame draws a meshlet
+ * where its lod_error is small enough on screen and its parent_error is
+ * not; a group nothing coarser was made from has an error of FLT_MAX.
+ * Errors grow from a group to every group made from it, and each group's
+ * sphere holds those of the groups it was made from, so exactly one of
+ * each overlapping set is drawn, however near each part of it is.
+ *
+ * A renderer that streams the groups draws a meshlet where its group is
+ * loaded and its error too large on screen, and its source is not loaded
+ * or its error small enough; loading a group only once every group made
+ * from it is loaded keeps that one of each overlap too. */
 #define FX_IMPORT_MESHLET_VERTICES 64
 #define FX_IMPORT_MESHLET_TRIANGLES 124
+/* A level-0 meshlet's source: no group. */
+#define FX_IMPORT_NO_GROUP 0xFFFFFFFFu
 
 typedef struct fx_import_meshlet {
     uint32_t vertex_offset;       /* into meshlet_vertices */
@@ -202,7 +213,7 @@ typedef struct fx_import_meshlet {
     uint32_t surface;
     uint32_t level;
     uint32_t group;               /* into fx_import_mesh.meshlet_groups */
-    uint32_t reserved;
+    uint32_t source;              /* the group it was simplified from, or FX_IMPORT_NO_GROUP */
     float center[3];              /* its own triangles' bounding sphere */
     float radius;
     /* Its triangles all face away from an eye where
@@ -412,18 +423,29 @@ typedef enum fx_import_texture_format {
     FX_IMPORT_FORMAT_BC7_SRGB = 4,
     FX_IMPORT_FORMAT_BC5 = 5,        /* red and green: a normal map's x and y */
     FX_IMPORT_FORMAT_BC6H = 6,       /* unsigned half floats */
-    FX_IMPORT_FORMAT_RGBA32F = 7
+    FX_IMPORT_FORMAT_RGBA32F = 7,
+    /* Only as a DDS picture stores them: 8 bytes a block for BC1 and BC4. */
+    FX_IMPORT_FORMAT_BC1 = 8,
+    FX_IMPORT_FORMAT_BC1_SRGB = 9,
+    FX_IMPORT_FORMAT_BC3 = 10,
+    FX_IMPORT_FORMAT_BC3_SRGB = 11,
+    FX_IMPORT_FORMAT_BC4 = 12        /* red alone */
 } fx_import_texture_format;
 
 #define FX_IMPORT_MAX_MIPS 16
 
+/* A picture as it is stored, and once processed as the GPU reads it. A DDS
+ * picture, decoded or compressed, keeps its blocks - BC1, BC3, BC4, BC5,
+ * BC6H or BC7 - as they are with the mips it has, sRGB where it is shown
+ * as colour: its pixels are never made, and the mips larger than the size
+ * asked are left out. */
 typedef struct fx_import_image {
     const char *name;
     const char *uri;              /* where it is beside the file, or NULL for one inside it */
     const char *mime_type;        /* as the file says, or "" */
     uint32_t usage;               /* fx_import_image_usage, from the materials that show it */
     uint32_t encoded_size;
-    const uint8_t *encoded;       /* as stored: PNG, JPEG, TGA...; NULL for one not read */
+    const uint8_t *encoded;       /* as stored: PNG, JPEG, TGA, DDS...; NULL for one not read */
     uint32_t width;               /* once decoded */
     uint32_t height;
     const uint8_t *pixels;        /* RGBA8, or for an HDR picture RGBA32F; NULL unless kept */
@@ -766,6 +788,26 @@ FX_IMPORT_API int32_t fx_import_detect(const uint8_t *bytes, size_t size);
 FX_IMPORT_API fx_import_status fx_import_read(const uint8_t *bytes, size_t size, const fx_import_options *options,
                                               fx_import_scene **scene);
 
+/* A mesh made in code: positions, normals and first coordinates a vertex
+ * (coordinates NULL for none), its triangles, and its surfaces - NULL for
+ * one of every triangle. */
+typedef struct fx_import_mesh_input {
+    uint32_t vertex_count;
+    uint32_t index_count;
+    uint32_t surface_count;
+    uint32_t reserved;
+    const float *positions;             /* 3 a vertex */
+    const float *normals;               /* 3 */
+    const float *uv0;                   /* 2, or NULL */
+    const uint32_t *indices;            /* three a triangle */
+    const fx_import_surface *surfaces;  /* or NULL */
+} fx_import_mesh_input;
+
+/* A scene whose one mesh is `input`, copied, with its tangents and what
+ * flags asks made as fx_import_read makes it: FX_IMPORT_MESHLETS,
+ * FX_IMPORT_CLUSTER_LOD. It has no node, material or picture. */
+FX_IMPORT_API fx_import_status fx_import_mesh_scene(const fx_import_mesh_input *input, uint32_t flags, fx_import_scene **scene);
+
 /* Makes for mesh `index` what flags asks: FX_IMPORT_MESHLETS,
  * FX_IMPORT_CLUSTER_LOD and FX_IMPORT_TOON. Safe on any thread at once for
  * different meshes, though toon data reads the scene's avatar; a mesh done
@@ -814,11 +856,12 @@ FX_IMPORT_API void fx_import_free(fx_import_scene *scene);
 
 /* The blocks of one picture level: RGBA8 rows (or RGBA32F rows for BC6H),
  * tightly packed, compressed into out, 16 bytes a 4x4 block, rows of
- * blocks top first. out must hold fx_import_compressed_size bytes. */
+ * blocks top first: BC7, BC5 and BC6H. out must hold
+ * fx_import_compressed_size bytes. */
 FX_IMPORT_API uint64_t fx_import_compressed_size(uint32_t format, uint32_t width, uint32_t height);
 FX_IMPORT_API fx_import_status fx_import_compress(uint32_t format, const void *pixels, uint32_t width, uint32_t height,
                                                   uint8_t *out);
-/* The other way, for checking: RGBA8 out, or RGBA32F for BC6H. */
+/* The other way, for checking, from any block format: RGBA8 out, or RGBA32F for BC6H. */
 FX_IMPORT_API fx_import_status fx_import_decompress(uint32_t format, const uint8_t *blocks, uint32_t width, uint32_t height,
                                                     void *pixels);
 

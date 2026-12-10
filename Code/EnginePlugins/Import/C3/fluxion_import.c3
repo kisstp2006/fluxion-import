@@ -34,6 +34,8 @@ enum Source : uint
 	GLB,
 	FBX_BINARY,
 	FBX_ASCII,
+	<* A mesh made in code, by mesh_scene. *>
+	MESH,
 }
 
 // What fx_import_options.flags and fx_import_process_mesh/_image ask for.
@@ -54,6 +56,7 @@ const uint CLIPS_THIN = 1u << 2;
 
 const uint MESHLET_VERTICES = 64;
 const uint MESHLET_TRIANGLES = 124;
+const uint NO_GROUP = 0xFFFF_FFFF;  // a level-0 meshlet's source
 const uint MAX_MIPS = 16;
 const uint HUMAN_BONE_COUNT = 55;
 const uint PRESET_COUNT = 18;
@@ -86,6 +89,13 @@ enum TextureFormat : uint
 	<* Unsigned half floats. *>
 	BC6H,
 	RGBA32F,
+	<* Only as a DDS picture stores them. *>
+	BC1,
+	BC1_SRGB,
+	BC3,
+	BC3_SRGB,
+	<* Red alone. *>
+	BC4,
 }
 
 // fx_import_image_usage
@@ -164,6 +174,20 @@ struct Surface
 	ToonPart toon_part;
 }
 
+<* A mesh made in code: uv0 null for none, surfaces null for one of every triangle. *>
+struct MeshInput
+{
+	uint vertex_count;
+	uint index_count;
+	uint surface_count;
+	uint reserved;
+	float* positions;
+	float* normals;
+	float* uv0;
+	uint* indices;
+	Surface* surfaces;
+}
+
 struct MorphDelta
 {
 	uint vertex;
@@ -188,7 +212,7 @@ struct Meshlet
 	uint surface;
 	uint level;
 	uint group;
-	uint reserved;
+	uint source;  // the group it was simplified from, or NO_GROUP
 	float[3] center;
 	float radius;
 	float[3] cone_axis;
@@ -637,6 +661,7 @@ extern fn Options fx_import_default_options();
 extern fn uint fx_import_abi_version();
 extern fn int fx_import_detect(char* bytes, usz size);
 extern fn CInt fx_import_read(char* bytes, usz size, Options* options, Scene** scene);
+extern fn CInt fx_import_mesh_scene(MeshInput* input, uint flags, Scene** scene);
 extern fn CInt fx_import_process_mesh(Scene* scene, uint index, uint flags);
 extern fn CInt fx_import_process_image(Scene* scene, uint index, uint flags, uint max_size);
 extern fn void fx_import_finish_toon(Scene* scene);
@@ -690,6 +715,14 @@ fn Scene*? read(char[] bytes, Options* options = null)
 {
 	Scene* scene;
 	check(fx_import_read(bytes.ptr, bytes.len, options, &scene))!;
+	return scene;
+}
+
+<* A scene of one mesh made in code, with MESHLETS and CLUSTER_LOD made as `flags` asks. Free it with `importer::free`. *>
+fn Scene*? mesh_scene(MeshInput* input, uint flags)
+{
+	Scene* scene;
+	check(fx_import_mesh_scene(input, flags, &scene))!;
 	return scene;
 }
 

@@ -629,6 +629,37 @@ void fx_import_free(fx_import_scene *scene)
     free(held);
 }
 
+/* The rest of reading a scene, within its jump: each mesh's bounds, the
+ * reading's scratch let go, room for what is made of each mesh and
+ * picture, and what the options ask made; the scene freed if that fails. */
+static fx_import_status scene_complete(import_context *context, fx_import_scene **scene)
+{
+    import_scene *held = context->scene;
+    scene_finish(context);
+    arena_free(context->scratch);
+    held->mesh_memory = calloc(held->scene.mesh_count + 1, sizeof(arena));
+    held->image_memory = calloc(held->scene.image_count + 1, sizeof(arena));
+    held->mesh_done = KEEP_ZARRAY(context, uint8_t, held->scene.mesh_count + 1);
+    held->image_done = KEEP_ZARRAY(context, uint8_t, held->scene.image_count + 1);
+    if (held->mesh_memory == NULL || held->image_memory == NULL) {
+        fx_import_free(&held->scene);
+        return FX_IMPORT_OUT_OF_MEMORY;
+    }
+    const uint32_t flags = held->options.flags;
+    fx_import_status status = FX_IMPORT_OK;
+    for (uint32_t index = 0; index < held->scene.mesh_count && status == FX_IMPORT_OK; index++)
+        status = fx_import_process_mesh(&held->scene, index, flags);
+    if (status == FX_IMPORT_OK && (flags & FX_IMPORT_TOON)) fx_import_finish_toon(&held->scene);
+    for (uint32_t index = 0; index < held->scene.image_count && status == FX_IMPORT_OK; index++)
+        status = fx_import_process_image(&held->scene, index, flags, held->options.max_image_size);
+    if (status != FX_IMPORT_OK) {
+        fx_import_free(&held->scene);
+        return status;
+    }
+    *scene = &held->scene;
+    return FX_IMPORT_OK;
+}
+
 fx_import_status fx_import_read(const uint8_t *bytes, size_t size, const fx_import_options *options, fx_import_scene **scene)
 {
     if (scene == NULL) return FX_IMPORT_INVALID_ARGUMENT;
@@ -654,30 +685,79 @@ fx_import_status fx_import_read(const uint8_t *bytes, size_t size, const fx_impo
         gltf_read(&context, bytes, size);
     else
         fbx_read(&context, bytes, size);
-    scene_finish(&context);
+    fx_import_status status = scene_complete(&context, scene);
     arena_free(&scratch);
-    held->mesh_memory = calloc(held->scene.mesh_count + 1, sizeof(arena));
-    held->image_memory = calloc(held->scene.image_count + 1, sizeof(arena));
-    held->mesh_done = KEEP_ZARRAY(&context, uint8_t, held->scene.mesh_count + 1);
-    held->image_done = KEEP_ZARRAY(&context, uint8_t, held->scene.image_count + 1);
-    if (held->mesh_memory == NULL || held->image_memory == NULL) {
-        fx_import_free(&held->scene);
-        return FX_IMPORT_OUT_OF_MEMORY;
-    }
-    const uint32_t flags = held->options.flags;
-    fx_import_status status = FX_IMPORT_OK;
-    for (uint32_t index = 0; index < held->scene.mesh_count && status == FX_IMPORT_OK; index++)
-        status = fx_import_process_mesh(&held->scene, index, flags);
-    if (status == FX_IMPORT_OK && (flags & FX_IMPORT_TOON)) fx_import_finish_toon(&held->scene);
-    for (uint32_t index = 0; index < held->scene.image_count && status == FX_IMPORT_OK; index++)
-        status = fx_import_process_image(&held->scene, index, flags, held->options.max_image_size);
-    if (status != FX_IMPORT_OK) {
-        fx_import_free(&held->scene);
-        return status;
-    }
-    *scene = &held->scene;
-    return FX_IMPORT_OK;
+    return status;
 }
+
+/* A mesh made in code, copied as the scene's only mesh. */
+static void mesh_take(import_context *context, const fx_import_mesh_input *input)
+{
+    uint32_t vertices = input->vertex_count, indices = input->index_count;
+    mesh_build built = { vertices, indices, KEEP_ARRAY(context, float, (size_t)vertices * 3 + 3), KEEP_ARRAY(context, float, (size_t)vertices * 3 + 3),
+                         KEEP_ARRAY(context, float, (size_t)vertices * 4 + 4), KEEP_ZARRAY(context, float, (size_t)vertices * 2 + 2), NULL, NULL, NULL,
+                         NULL, KEEP_ARRAY(context, uint32_t, (size_t)indices + 1) };
+    memcpy(built.positions, input->positions, sizeof(float) * 3 * vertices);
+    memcpy(built.normals, input->normals, sizeof(float) * 3 * vertices);
+    if (input->uv0 != NULL) memcpy(built.uv0, input->uv0, sizeof(float) * 2 * vertices);
+    memcpy(built.indices, input->indices, sizeof(uint32_t) * indices);
+    mesh_tangents(&built, 0, 0);
+    uint32_t surface_count = input->surfaces != NULL ? input->surface_count : 1;
+    fx_import_surface *surfaces = KEEP_ZARRAY(context, fx_import_surface, surface_count);
+    if (input->surfaces != NULL) memcpy(surfaces, input->surfaces, sizeof(fx_import_surface) * surface_count);
+    else surfaces[0] = (fx_import_surface){ 0, indices, FX_IMPORT_NONE, FX_IMPORT_TOON_PART_NONE };
+    fx_import_mesh *mesh = KEEP_ZARRAY(context, fx_import_mesh, 1);
+    mesh->name = "mesh";
+    mesh->vertex_count = vertices;
+    mesh->index_count = indices;
+    mesh->surface_count = surface_count;
+    mesh->positions = built.positions;
+    mesh->normals = built.normals;
+    mesh->tangents = built.tangents;
+    mesh->uv0 = built.uv0;
+    mesh->indices = built.indices;
+    mesh->surfaces = surfaces;
+    context->scene->scene.meshes = mesh;
+    context->scene->scene.mesh_count = 1;
+}
+
+fx_import_status fx_import_mesh_scene(const fx_import_mesh_input *input, uint32_t flags, fx_import_scene **scene)
+{
+    if (scene == NULL) return FX_IMPORT_INVALID_ARGUMENT;
+    *scene = NULL;
+    if (input == NULL || input->positions == NULL || input->normals == NULL || input->indices == NULL || input->index_count % 3 != 0 ||
+        (input->surfaces == NULL && input->surface_count > 1))
+        return FX_IMPORT_INVALID_ARGUMENT;
+    for (uint32_t at = 0; at < input->index_count; at++)
+        if (input->indices[at] >= input->vertex_count) return FX_IMPORT_INVALID_ARGUMENT;
+    for (uint32_t at = 0; input->surfaces != NULL && at < input->surface_count; at++) {
+        const fx_import_surface *surface = &input->surfaces[at];
+        if (surface->first_index % 3 != 0 || surface->index_count % 3 != 0 || surface->first_index > input->index_count ||
+            surface->index_count > input->index_count - surface->first_index)
+            return FX_IMPORT_INVALID_ARGUMENT;
+    }
+    fx_import_options options = fx_import_default_options();
+    options.flags = flags & (FX_IMPORT_MESHLETS | FX_IMPORT_CLUSTER_LOD);
+    import_scene *held = scene_alloc(&options);
+    if (held == NULL) return FX_IMPORT_OUT_OF_MEMORY;
+    held->scene.source = FX_IMPORT_SOURCE_MESH;
+    arena scratch = { 0 };
+    import_context context;
+    context.keep = &held->memory;
+    context.scratch = &scratch;
+    context.scene = held;
+    int failed = setjmp(context.jump);
+    if (failed != 0) {
+        arena_free(&scratch);
+        fx_import_free(&held->scene);
+        return (fx_import_status)failed;
+    }
+    mesh_take(&context, input);
+    fx_import_status status = scene_complete(&context, scene);
+    arena_free(&scratch);
+    return status;
+}
+
 
 enum { DONE_MESHLETS = 1, DONE_CLUSTER_LOD = 2, DONE_TOON = 4, DONE_DECODED = 1, DONE_COMPRESSED = 2 };
 
@@ -702,8 +782,7 @@ fx_import_status fx_import_process_mesh(fx_import_scene *scene, uint32_t index, 
     /* Made again with their levels where they were made without. */
     if ((want_lod && !(*done & DONE_CLUSTER_LOD)) || (want_meshlets && !(*done & DONE_MESHLETS))) {
         meshlets_build(&context, mesh, want_lod);
-        /* A morphed mesh's meshlets are its one level. */
-        *done |= DONE_MESHLETS | (want_lod || mesh->morph_count > 0 ? DONE_CLUSTER_LOD : 0);
+        *done |= DONE_MESHLETS | (want_lod ? DONE_CLUSTER_LOD : 0);
     }
     if ((flags & FX_IMPORT_TOON) && !(*done & DONE_TOON)) {
         toon_mesh(&context, index);

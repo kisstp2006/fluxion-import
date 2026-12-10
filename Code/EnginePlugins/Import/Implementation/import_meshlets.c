@@ -2,13 +2,23 @@
 
 /* A mesh cut into meshlets, each of one surface, grown triangle by
  * triangle from those that bring the fewest new vertices; and the cluster
- * LOD hierarchy over them: meshlets in groups of four by place, each
- * group's triangles simplified to half by collapsing edges onto the mesh's
- * own vertices with the least quadric error - its border kept, so groups
- * meet without a crack - and cut into the next level's meshlets. A mesh
- * with morphs keeps its one level, as a morph moves vertices a coarser
- * level may have let go; a skinned one never joins vertices whose bones
- * differ, so no triangle stretches across a joint. */
+ * LOD hierarchy over them: meshlets grouped by place until a group has
+ * triangles enough to halve, each group's triangles simplified to half by
+ * collapsing edges onto the mesh's own vertices with the least quadric
+ * error - its border kept, so groups meet without a crack - and cut into
+ * the next level's meshlets.
+ *
+ * Growing and simplifying see the surface rather than its vertices:
+ * vertices at one place are one corner of it, so triangles that meet only
+ * at a place are neighbours, and an edge split only for its normals - a
+ * hard edge, or a mesh written flat - is collapsed across like any other,
+ * each corner of what is left taking the vertex there whose normal is
+ * nearest its triangle's own. A seam of the pictures is kept: the vertices on each side of it move
+ * only along it, each side onto its own side. A morphed mesh's collapses
+ * cost what the morphs would move the two ends apart, so its coarser levels
+ * keep what a morph moves and still move with it; a skinned one never
+ * joins vertices whose bones differ, so no triangle stretches across a
+ * joint. */
 
 #include <float.h>
 
@@ -17,8 +27,12 @@
 enum {
     MAX_VERTICES = FX_IMPORT_MESHLET_VERTICES,
     MAX_TRIANGLES = FX_IMPORT_MESHLET_TRIANGLES,
-    GROUP_SIZE = 4,
+    /* A group takes meshlets until it has more triangles than this, or this many meshlets. */
+    GROUP_TRIANGLES = 3 * FX_IMPORT_MESHLET_TRIANGLES,
+    GROUP_MOST = 16,
     MAX_LEVELS = 16,
+    /* The most sides of the pictures' seams one corner of a collapse may have. */
+    MAX_WEDGES = 8,
 };
 
 /* No local vertex, no meshlet, no group yet: not an enum, which MSVC makes an int. */
@@ -27,6 +41,11 @@ enum {
 /* A level's triangles must come to at most this share of the group's, or
  * the group is as coarse as it gets. */
 #define MOST_KEPT 0.85f
+
+/* The thinnest a collapse may leave a triangle, unless it was thinner:
+ * twice the root of three times its doubled area over its sides squared,
+ * one when equilateral, about a tenth when twenty times as long as wide. */
+#define THINNEST 0.15f
 
 /* What the meshlets are grown into. */
 typedef struct meshlet_lists {
@@ -40,6 +59,14 @@ typedef struct local_vertices {
     uint32_t *local_of;   /* a mesh vertex's local index, or NOT_LOCAL */
     list touched;         /* the mesh vertices given one */
 } local_vertices;
+
+/* What meshlets grow with: local vertices, local places - a place named by
+ * the first mesh vertex there - and each mesh vertex's place. */
+typedef struct growing {
+    local_vertices vertices;
+    local_vertices places;
+    const uint32_t *place;
+} growing;
 
 static uint32_t make_local(import_context *context, local_vertices *map, uint32_t vertex)
 {
@@ -142,28 +169,34 @@ static void meshlet_bounds(const float *positions, const uint32_t *vertices, con
 /* ----------------------------------------------------------------- growing */
 
 /* The meshlets of `triangle_count` triangles of mesh vertices `indices`. */
-static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, local_vertices *map, const uint32_t *indices, uint32_t triangle_count,
+static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, growing *grow, const uint32_t *indices, uint32_t triangle_count,
                           uint32_t surface, uint32_t level, meshlet_lists *out)
 {
     if (triangle_count == 0) return;
-    /* Each local vertex's triangles. */
+    /* Each corner's local vertex and place, and each place's triangles. */
     uint32_t *corners = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count * 3);
-    for (uint32_t at = 0; at < triangle_count * 3; at++) corners[at] = make_local(context, map, indices[at]);
-    uint32_t vertex_count = map->touched.count;
-    uint32_t *first = SCRATCH_ARRAY(context, uint32_t, vertex_count + 1);
-    uint32_t *live = SCRATCH_ARRAY(context, uint32_t, vertex_count + 1);
-    memset(first, 0, sizeof(uint32_t) * (vertex_count + 1));
-    for (uint32_t at = 0; at < triangle_count * 3; at++) first[corners[at] + 1]++;
-    for (uint32_t vertex = 0; vertex < vertex_count; vertex++) first[vertex + 1] += first[vertex];
-    memcpy(live, first, sizeof(uint32_t) * vertex_count);
+    uint32_t *places = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count * 3);
+    for (uint32_t at = 0; at < triangle_count * 3; at++) {
+        corners[at] = make_local(context, &grow->vertices, indices[at]);
+        places[at] = make_local(context, &grow->places, grow->place[indices[at]]);
+    }
+    uint32_t vertex_count = grow->vertices.touched.count, place_count = grow->places.touched.count;
+    uint32_t *first = SCRATCH_ARRAY(context, uint32_t, place_count + 1);
+    uint32_t *live = SCRATCH_ARRAY(context, uint32_t, place_count + 1);
+    memset(first, 0, sizeof(uint32_t) * (place_count + 1));
+    for (uint32_t at = 0; at < triangle_count * 3; at++) first[places[at] + 1]++;
+    for (uint32_t place = 0; place < place_count; place++) first[place + 1] += first[place];
+    memcpy(live, first, sizeof(uint32_t) * place_count);
     uint32_t *adjacent = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count * 3);
-    for (uint32_t at = 0; at < triangle_count * 3; at++) adjacent[live[corners[at]]++] = at / 3;
+    for (uint32_t at = 0; at < triangle_count * 3; at++) adjacent[live[places[at]]++] = at / 3;
     uint8_t *used = SCRATCH_ARRAY(context, uint8_t, triangle_count);
     memset(used, 0, triangle_count);
-    /* Where each vertex is in the meshlet being grown, and since when. */
+    /* Where each vertex is in the meshlet being grown, and since when; since when each place is in it. */
     uint8_t *slot = SCRATCH_ARRAY(context, uint8_t, vertex_count + 1);
     uint32_t *stamp = SCRATCH_ARRAY(context, uint32_t, vertex_count + 1);
     memset(stamp, 0, sizeof(uint32_t) * (vertex_count + 1));
+    uint32_t *place_stamp = SCRATCH_ARRAY(context, uint32_t, place_count + 1);
+    memset(place_stamp, 0, sizeof(uint32_t) * (place_count + 1));
     uint32_t *candidates = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count + 1);
     uint32_t *seen = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count + 1);
     memset(seen, 0, sizeof(uint32_t) * triangle_count);
@@ -175,19 +208,24 @@ static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, l
         generation++;
         uint32_t vertices_in = 0, triangles_in = 0, candidate_count = 0;
         for (;;) {
-            /* The candidate bringing the fewest new vertices, or the next unused for a new start. */
-            uint32_t best = NOT_LOCAL, best_new = 4;
+            /* The candidate bringing the fewest new vertices, then places, or the next unused for a new start. */
+            uint32_t best = NOT_LOCAL, best_new = 4, best_rank = UINT32_MAX;
             for (uint32_t at = 0; at < candidate_count;) {
                 uint32_t triangle = candidates[at];
                 if (used[triangle]) {
                     candidates[at] = candidates[--candidate_count];
                     continue;
                 }
-                uint32_t fresh = 0;
-                for (uint32_t corner = 0; corner < 3; corner++) fresh += stamp[corners[triangle * 3 + corner]] != generation;
-                if (fresh < best_new || (fresh == best_new && triangle < best)) {
+                uint32_t fresh = 0, fresh_places = 0;
+                for (uint32_t corner = 0; corner < 3; corner++) {
+                    fresh += stamp[corners[triangle * 3 + corner]] != generation;
+                    fresh_places += place_stamp[places[triangle * 3 + corner]] != generation;
+                }
+                uint32_t rank = fresh * 4 + fresh_places;
+                if (rank < best_rank || (rank == best_rank && triangle < best)) {
                     best = triangle;
                     best_new = fresh;
+                    best_rank = rank;
                 }
                 at++;
             }
@@ -203,12 +241,15 @@ static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, l
             used[best] = 1;
             done++;
             for (uint32_t corner = 0; corner < 3; corner++) {
-                uint32_t vertex = corners[best * 3 + corner];
+                uint32_t vertex = corners[best * 3 + corner], place = places[best * 3 + corner];
                 if (stamp[vertex] != generation) {
                     stamp[vertex] = generation;
                     slot[vertex] = (uint8_t)vertices_in;
-                    meshlet_vertices[vertices_in++] = map->touched.count > 0 ? LIST_AT(map->touched, uint32_t)[vertex] : 0;
-                    for (uint32_t at = first[vertex]; at < first[vertex + 1]; at++) {
+                    meshlet_vertices[vertices_in++] = LIST_AT(grow->vertices.touched, uint32_t)[vertex];
+                }
+                if (place_stamp[place] != generation) {
+                    place_stamp[place] = generation;
+                    for (uint32_t at = first[place]; at < first[place + 1]; at++) {
                         uint32_t neighbour = adjacent[at];
                         if (!used[neighbour] && seen[neighbour] != generation) {
                             seen[neighbour] = generation;
@@ -231,6 +272,7 @@ static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, l
         meshlet->surface = surface;
         meshlet->level = level;
         meshlet->group = NOT_LOCAL;
+        meshlet->source = FX_IMPORT_NO_GROUP;
         meshlet->parent_error = FLT_MAX;
         for (uint32_t at = 0; at < vertices_in; at++) *LIST_PUSH(context->scratch, &out->vertices, uint32_t) = meshlet_vertices[at];
         for (uint32_t at = 0; at < triangles_in * 3; at++) *LIST_PUSH(context->scratch, &out->triangles, uint8_t) = meshlet_triangles[at];
@@ -238,7 +280,8 @@ static void grow_meshlets(import_context *context, const fx_import_mesh *mesh, l
         memcpy(meshlet->lod_center, meshlet->center, sizeof(float) * 3);
         meshlet->lod_radius = meshlet->radius;
     }
-    clear_local(map);
+    clear_local(&grow->vertices);
+    clear_local(&grow->places);
 }
 
 /* -------------------------------------------------------------- simplifying */
@@ -310,27 +353,167 @@ static collapse *sort_collapses(collapse *edges, collapse *spare, uint32_t count
     return edges;
 }
 
-/* The triangles of `corners` - local vertices - collapsed edge by edge
- * until there are `target` or no collapse is left that keeps the locked
- * vertices, turns no triangle over and stays under `limit`. Returns the
- * triangles left, written over the front of `corners`, and the error. */
-static uint32_t simplify(import_context *context, const float *positions, const uint32_t *mesh_vertex, const uint8_t *locked, uint32_t vertex_count,
-                         uint32_t *corners, uint32_t triangle_count, uint32_t target, float *error)
+/* --------------------------------------------------------------- welding */
+
+/* Which of a mesh's vertices are one corner of its surface: those at one
+ * place are one class, and of a class those with the same coordinates on
+ * the pictures one wedge. Each is named by its first vertex. */
+typedef struct welding {
+    uint32_t *place;
+    uint32_t *wedge;
+} welding;
+
+static uint32_t float_bits(float value)
 {
-    quadric *quadrics = SCRATCH_ARRAY(context, quadric, vertex_count);
-    memset(quadrics, 0, sizeof(quadric) * vertex_count);
+    uint32_t bits;
+    if (value == 0) value = 0; /* nought and minus nought are one place */
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+static uint64_t mix_word(uint64_t hash, uint32_t word) { return (hash ^ word) * 0x100000001B3ull; }
+
+/* The first vertex whose `words` are the same as `vertex`'s, through a
+ * table of `room` slots, a power of two. */
+static uint32_t first_alike(uint32_t *table, uint32_t room, const uint32_t *words, uint32_t word_count, uint32_t vertex)
+{
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (uint32_t at = 0; at < word_count; at++) hash = mix_word(hash, words[(size_t)vertex * word_count + at]);
+    uint32_t slot = (uint32_t)(hash >> 32) & (room - 1);
+    for (;;) {
+        uint32_t held = table[slot];
+        if (held == NOT_LOCAL) return table[slot] = vertex;
+        if (memcmp(words + (size_t)held * word_count, words + (size_t)vertex * word_count, sizeof(uint32_t) * word_count) == 0) return held;
+        slot = (slot + 1) & (room - 1);
+    }
+}
+
+static welding weld(import_context *context, const fx_import_mesh *mesh)
+{
+    enum { PLACE_WORDS = 3, WEDGE_WORDS = 5 };
+    uint32_t count = mesh->vertex_count, room = 16;
+    while (room < count * 2) room *= 2;
+    welding out = { SCRATCH_ARRAY(context, uint32_t, count + 1), SCRATCH_ARRAY(context, uint32_t, count + 1) };
+    uint32_t *words = SCRATCH_ARRAY(context, uint32_t, (size_t)count * WEDGE_WORDS + 1);
+    uint32_t *table = SCRATCH_ARRAY(context, uint32_t, room);
+    memset(table, 0xFF, sizeof(uint32_t) * room);
+    for (uint32_t vertex = 0; vertex < count; vertex++)
+        for (uint32_t axis = 0; axis < PLACE_WORDS; axis++) words[(size_t)vertex * PLACE_WORDS + axis] = float_bits(mesh->positions[(size_t)vertex * 3 + axis]);
+    for (uint32_t vertex = 0; vertex < count; vertex++) out.place[vertex] = first_alike(table, room, words, PLACE_WORDS, vertex);
+    memset(table, 0xFF, sizeof(uint32_t) * room);
+    for (uint32_t vertex = 0; vertex < count; vertex++) {
+        uint32_t *own = words + (size_t)vertex * WEDGE_WORDS;
+        own[0] = out.place[vertex];
+        own[1] = float_bits(mesh->uv0[(size_t)vertex * 2]), own[2] = float_bits(mesh->uv0[(size_t)vertex * 2 + 1]);
+        own[3] = mesh->uv1 != NULL ? float_bits(mesh->uv1[(size_t)vertex * 2]) : 0;
+        own[4] = mesh->uv1 != NULL ? float_bits(mesh->uv1[(size_t)vertex * 2 + 1]) : 0;
+    }
+    for (uint32_t vertex = 0; vertex < count; vertex++) out.wedge[vertex] = first_alike(table, room, words, WEDGE_WORDS, vertex);
+    return out;
+}
+
+/* ------------------------------------------------------------------ morphs */
+
+/* Each vertex's moves, morph by morph in order: where they start, and which
+ * morph and how far each is. */
+typedef struct morph_moves {
+    uint32_t *first;
+    uint32_t *morph;
+    float *delta;
+} morph_moves;
+
+static morph_moves moves_of(import_context *context, const fx_import_mesh *mesh)
+{
+    morph_moves out = { SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 2), NULL, NULL };
+    memset(out.first, 0, sizeof(uint32_t) * (mesh->vertex_count + 2));
+    uint32_t total = 0;
+    for (uint32_t morph = 0; morph < mesh->morph_count; morph++)
+        for (uint32_t at = 0; at < mesh->morphs[morph].delta_count; at++)
+            if (mesh->morphs[morph].deltas[at].vertex < mesh->vertex_count) out.first[mesh->morphs[morph].deltas[at].vertex + 2]++, total++;
+    for (uint32_t vertex = 0; vertex < mesh->vertex_count; vertex++) out.first[vertex + 2] += out.first[vertex + 1];
+    out.morph = SCRATCH_ARRAY(context, uint32_t, total + 1);
+    out.delta = SCRATCH_ARRAY(context, float, (size_t)total * 3 + 1);
+    for (uint32_t morph = 0; morph < mesh->morph_count; morph++)
+        for (uint32_t at = 0; at < mesh->morphs[morph].delta_count; at++) {
+            const fx_import_morph_delta *delta = &mesh->morphs[morph].deltas[at];
+            if (delta->vertex >= mesh->vertex_count) continue;
+            uint32_t slot = out.first[delta->vertex + 1]++;
+            out.morph[slot] = morph;
+            memcpy(out.delta + (size_t)slot * 3, delta->position, sizeof(float) * 3);
+        }
+    return out;
+}
+
+/* How far apart the morphs move two vertices at most: what a collapse of
+ * one onto the other gets wrong while a morph is on. */
+static float moved_apart(const morph_moves *moves, uint32_t first, uint32_t second)
+{
+    uint32_t at = moves->first[first], end = moves->first[first + 1];
+    uint32_t other = moves->first[second], other_end = moves->first[second + 1];
+    float farthest = 0;
+    while (at < end || other < other_end) {
+        vec3 apart;
+        if (other >= other_end || (at < end && moves->morph[at] < moves->morph[other])) apart = v3_load(moves->delta + (size_t)at++ * 3);
+        else if (at >= end || moves->morph[other] < moves->morph[at]) apart = v3_load(moves->delta + (size_t)other++ * 3);
+        else apart = v3_sub(v3_load(moves->delta + (size_t)at++ * 3), v3_load(moves->delta + (size_t)other++ * 3));
+        farthest = maxf(farthest, v3_length(apart));
+    }
+    return farthest;
+}
+
+/* --------------------------------------------------------- simplifying */
+
+/* A group's vertices, numbered from nought: each one's vertex in the mesh,
+ * its class and its wedge (each the group's number of the first of them),
+ * the next of its class, and the classes kept where they are. */
+typedef struct group_vertices {
+    uint32_t count;
+    const uint32_t *mesh_vertex;
+    uint32_t *class_of;
+    uint32_t *wedge_of;
+    uint32_t *next_of_class;
+    uint8_t *locked;
+} group_vertices;
+
+/* How near a triangle is to equilateral, from its corners and their cross product. */
+static float shape_of(const vec3 *corners, vec3 cross)
+{
+    float sides = v3_dot(v3_sub(corners[1], corners[0]), v3_sub(corners[1], corners[0])) +
+                  v3_dot(v3_sub(corners[2], corners[1]), v3_sub(corners[2], corners[1])) +
+                  v3_dot(v3_sub(corners[0], corners[2]), v3_sub(corners[0], corners[2]));
+    return sides > 0 ? 3.4641016f * v3_length(cross) / sides : 0;
+}
+
+/* The triangles of `corners` - the group's vertices - collapsed class onto
+ * class until there are `target` or no collapse is left that keeps the
+ * locked classes, keeps each side of a seam on its side, and turns no
+ * triangle over. Returns the triangles left, written over the front of
+ * `corners`, and how far the surface moved at most. */
+static uint32_t simplify(import_context *context, const fx_import_mesh *mesh, const morph_moves *moves, const group_vertices *group, uint32_t *corners,
+                         uint32_t triangle_count, uint32_t target, float *error)
+{
+    uint32_t count = group->count;
+    const uint32_t *mesh_vertex = group->mesh_vertex, *class_of = group->class_of, *wedge_of = group->wedge_of;
+    const float *positions = mesh->positions, *normals = mesh->normals;
+    quadric *quadrics = SCRATCH_ARRAY(context, quadric, count);
+    memset(quadrics, 0, sizeof(quadric) * count);
     for (uint32_t triangle = 0; triangle < triangle_count; triangle++) {
         const uint32_t *corner = corners + triangle * 3;
         vec3 a = v3_load(positions + (size_t)mesh_vertex[corner[0]] * 3), b = v3_load(positions + (size_t)mesh_vertex[corner[1]] * 3),
              c = v3_load(positions + (size_t)mesh_vertex[corner[2]] * 3);
         vec3 normal = v3_norm_or(v3_cross(v3_sub(b, a), v3_sub(c, a)), v3(0, 0, 0));
         if (normal.x == 0 && normal.y == 0 && normal.z == 0) continue;
-        for (uint32_t at = 0; at < 3; at++) quadric_add_plane(&quadrics[corner[at]], normal, -v3_dot(normal, a));
+        for (uint32_t at = 0; at < 3; at++) quadric_add_plane(&quadrics[class_of[corner[at]]], normal, -v3_dot(normal, a));
     }
-    uint32_t *remap = SCRATCH_ARRAY(context, uint32_t, vertex_count);
-    for (uint32_t vertex = 0; vertex < vertex_count; vertex++) remap[vertex] = vertex;
-    uint8_t *touched = SCRATCH_ARRAY(context, uint8_t, vertex_count);
-    uint32_t *first = SCRATCH_ARRAY(context, uint32_t, vertex_count + 1);
+    /* Where each vertex goes, whether its class is gone, how far morphs have it wrong already. */
+    uint32_t *remap = SCRATCH_ARRAY(context, uint32_t, count);
+    for (uint32_t vertex = 0; vertex < count; vertex++) remap[vertex] = vertex;
+    uint8_t *gone = SCRATCH_ARRAY(context, uint8_t, count);
+    memset(gone, 0, count);
+    float *morph_error = SCRATCH_ARRAY(context, float, count);
+    memset(morph_error, 0, sizeof(float) * count);
+    uint8_t *touched = SCRATCH_ARRAY(context, uint8_t, count);
+    uint32_t *first = SCRATCH_ARRAY(context, uint32_t, count + 1);
     uint32_t *adjacent = SCRATCH_ARRAY(context, uint32_t, (size_t)triangle_count * 3 + 1);
     /* Each edge either way, from the side whose first end is the lower: at
      * most two sides of a triangle. */
@@ -339,59 +522,92 @@ static uint32_t simplify(import_context *context, const float *positions, const 
     float worst = 0;
     uint32_t alive = triangle_count;
     for (uint32_t pass = 0; pass < 32 && alive > target; pass++) {
-        /* Each vertex's triangles as they are now. */
-        memset(first, 0, sizeof(uint32_t) * (vertex_count + 1));
-        for (uint32_t at = 0; at < alive * 3; at++) first[corners[at] + 1]++;
-        for (uint32_t vertex = 0; vertex < vertex_count; vertex++) first[vertex + 1] += first[vertex];
-        for (uint32_t at = 0; at < alive * 3; at++) adjacent[first[corners[at]]++] = at / 3;
-        for (uint32_t vertex = vertex_count; vertex > 0; vertex--) first[vertex] = first[vertex - 1];
+        /* Each class's triangles as they are now. */
+        memset(first, 0, sizeof(uint32_t) * (count + 1));
+        for (uint32_t at = 0; at < alive * 3; at++) first[class_of[corners[at]] + 1]++;
+        for (uint32_t vertex = 0; vertex < count; vertex++) first[vertex + 1] += first[vertex];
+        for (uint32_t at = 0; at < alive * 3; at++) adjacent[first[class_of[corners[at]]]++] = at / 3;
+        for (uint32_t vertex = count; vertex > 0; vertex--) first[vertex] = first[vertex - 1];
         first[0] = 0;
-        /* Every edge, each way it may go: an inner edge is two triangles'
-         * sides, one each way, so the lower-first side stands for it. */
         uint32_t edge_count = 0;
         for (uint32_t triangle = 0; triangle < alive; triangle++)
             for (uint32_t side = 0; side < 3; side++) {
-                uint32_t a = corners[triangle * 3 + side], b = corners[triangle * 3 + (side + 1) % 3];
-                if (a > b) continue;
+                uint32_t a = class_of[corners[triangle * 3 + side]], b = class_of[corners[triangle * 3 + (side + 1) % 3]];
+                if (a >= b) continue;
+                float apart = moves != NULL ? moved_apart(moves, mesh_vertex[a], mesh_vertex[b]) : 0;
                 for (uint32_t way = 0; way < 2; way++) {
                     uint32_t from = way == 0 ? a : b, to = way == 0 ? b : a;
-                    if (locked[from]) continue;
+                    if (group->locked[from]) continue;
                     quadric both = quadrics[from];
                     quadric_add(&both, &quadrics[to]);
-                    edge_room[edge_count++] = (collapse){ from, to, (float)quadric_error(&both, v3_load(positions + (size_t)mesh_vertex[to] * 3)) };
+                    float moved = sqrtf((float)quadric_error(&both, v3_load(positions + (size_t)mesh_vertex[to] * 3)));
+                    edge_room[edge_count++] = (collapse){ from, to, moved + maxf(apart, maxf(morph_error[from], morph_error[to])) };
                 }
             }
         if (edge_count == 0) break;
         collapse *edges = sort_collapses(edge_room, spare, edge_count);
-        memset(touched, 0, vertex_count);
+        memset(touched, 0, count);
         uint32_t budget = (alive - target) / 2 + 1, made = 0;
         for (uint32_t at = 0; at < edge_count && made < budget; at++) {
             collapse *edge = &edges[at];
-            if (touched[edge->from] || touched[edge->to] || remap[edge->from] != edge->from || remap[edge->to] != edge->to) continue;
-            /* No triangle of `from` may turn over or fold flat. */
-            vec3 target_place = v3_load(positions + (size_t)mesh_vertex[edge->to] * 3);
-            bool flips = false;
-            for (uint32_t near = first[edge->from]; near < first[edge->from + 1] && !flips; near++) {
+            uint32_t from = edge->from, to = edge->to;
+            if (touched[from] || touched[to] || gone[from] || gone[to]) continue;
+            /* Each side of a seam at `from` goes to the side the triangles on the edge take it to. */
+            uint32_t sides_from[MAX_WEDGES], sides_to[MAX_WEDGES], side_count = 0;
+            bool fits = true;
+            for (uint32_t near = first[from]; near < first[from + 1] && fits; near++) {
                 const uint32_t *corner = corners + adjacent[near] * 3;
-                if (corner[0] == edge->to || corner[1] == edge->to || corner[2] == edge->to) continue;
+                uint32_t own = NOT_LOCAL, far = NOT_LOCAL;
+                for (uint32_t c = 0; c < 3; c++) {
+                    if (class_of[corner[c]] == from) own = wedge_of[corner[c]];
+                    if (class_of[corner[c]] == to) far = wedge_of[corner[c]];
+                }
+                uint32_t side = 0;
+                while (side < side_count && sides_from[side] != own) side++;
+                if (side == side_count) {
+                    if (side_count == MAX_WEDGES) fits = false;
+                    else sides_from[side_count] = own, sides_to[side_count++] = NOT_LOCAL;
+                }
+                if (!fits || far == NOT_LOCAL) continue;
+                if (sides_to[side] == NOT_LOCAL) sides_to[side] = far;
+                else if (sides_to[side] != far) fits = false;
+            }
+            for (uint32_t side = 0; side < side_count && fits; side++) fits = sides_to[side] != NOT_LOCAL;
+            if (!fits) continue;
+            /* No triangle of `from` may turn over, fold flat or thin to a sliver. */
+            vec3 target_place = v3_load(positions + (size_t)mesh_vertex[to] * 3);
+            bool flips = false;
+            for (uint32_t near = first[from]; near < first[from + 1] && !flips; near++) {
+                const uint32_t *corner = corners + adjacent[near] * 3;
+                if (class_of[corner[0]] == to || class_of[corner[1]] == to || class_of[corner[2]] == to) continue;
                 vec3 places[3], moved[3];
                 for (uint32_t c = 0; c < 3; c++) {
                     places[c] = v3_load(positions + (size_t)mesh_vertex[corner[c]] * 3);
-                    moved[c] = corner[c] == edge->from ? target_place : places[c];
+                    moved[c] = class_of[corner[c]] == from ? target_place : places[c];
                 }
                 vec3 before = v3_cross(v3_sub(places[1], places[0]), v3_sub(places[2], places[0]));
                 vec3 after = v3_cross(v3_sub(moved[1], moved[0]), v3_sub(moved[2], moved[0]));
                 flips = v3_dot(before, after) <= 0.25f * v3_length(before) * v3_length(after);
+                float shape_after = shape_of(moved, after);
+                flips = flips || (shape_after < THINNEST && shape_after < shape_of(places, before));
             }
             if (flips) continue;
-            remap[edge->from] = edge->to;
-            quadric_add(&quadrics[edge->to], &quadrics[edge->from]);
+            /* Each vertex of `from` onto a vertex of `to` on its side. */
+            for (uint32_t vertex = from; vertex != NOT_LOCAL; vertex = group->next_of_class[vertex]) {
+                uint32_t side = 0;
+                while (side < side_count && sides_from[side] != wedge_of[vertex]) side++;
+                if (side < side_count) remap[vertex] = sides_to[side];
+            }
+            gone[from] = 1;
+            quadric_add(&quadrics[to], &quadrics[from]);
+            float apart = moves != NULL ? moved_apart(moves, mesh_vertex[from], mesh_vertex[to]) : 0;
+            morph_error[to] = maxf(apart, maxf(morph_error[from], morph_error[to]));
             /* What the triangles of both touch stays as it is for this pass. */
-            for (uint32_t near = first[edge->from]; near < first[edge->from + 1]; near++)
-                for (uint32_t c = 0; c < 3; c++) touched[corners[adjacent[near] * 3 + c]] = 1;
-            for (uint32_t near = first[edge->to]; near < first[edge->to + 1]; near++)
-                for (uint32_t c = 0; c < 3; c++) touched[corners[adjacent[near] * 3 + c]] = 1;
-            worst = edge->error > worst ? edge->error : worst;
+            for (uint32_t near = first[from]; near < first[from + 1]; near++)
+                for (uint32_t c = 0; c < 3; c++) touched[class_of[corners[adjacent[near] * 3 + c]]] = 1;
+            for (uint32_t near = first[to]; near < first[to + 1]; near++)
+                for (uint32_t c = 0; c < 3; c++) touched[class_of[corners[adjacent[near] * 3 + c]]] = 1;
+            worst = maxf(worst, edge->error);
             /* Each collapse takes about two triangles. */
             made++;
         }
@@ -400,13 +616,30 @@ static uint32_t simplify(import_context *context, const float *positions, const 
         uint32_t kept = 0;
         for (uint32_t triangle = 0; triangle < alive; triangle++) {
             uint32_t a = remap[corners[triangle * 3]], b = remap[corners[triangle * 3 + 1]], c = remap[corners[triangle * 3 + 2]];
-            if (a == b || b == c || a == c) continue;
+            if (class_of[a] == class_of[b] || class_of[b] == class_of[c] || class_of[a] == class_of[c]) continue;
             corners[kept * 3] = a, corners[kept * 3 + 1] = b, corners[kept * 3 + 2] = c;
             kept++;
         }
         alive = kept;
     }
-    *error = sqrtf(worst);
+    /* Each corner takes the vertex of its wedge whose normal is nearest its triangle's face. */
+    for (uint32_t triangle = 0; triangle < alive; triangle++) {
+        uint32_t *corner = corners + triangle * 3;
+        vec3 a = v3_load(positions + (size_t)mesh_vertex[corner[0]] * 3), b = v3_load(positions + (size_t)mesh_vertex[corner[1]] * 3),
+             c = v3_load(positions + (size_t)mesh_vertex[corner[2]] * 3);
+        vec3 face = v3_norm_or(v3_cross(v3_sub(b, a), v3_sub(c, a)), v3(0, 0, 0));
+        for (uint32_t at = 0; at < 3; at++) {
+            uint32_t wedge = wedge_of[corner[at]], nearest_vertex = corner[at];
+            float nearest = -FLT_MAX;
+            for (uint32_t other = class_of[corner[at]]; other != NOT_LOCAL; other = group->next_of_class[other]) {
+                if (wedge_of[other] != wedge) continue;
+                float along = v3_dot(face, v3_load(normals + (size_t)mesh_vertex[other] * 3));
+                if (along > nearest) nearest = along, nearest_vertex = other;
+            }
+            corner[at] = nearest_vertex;
+        }
+    }
+    *error = worst;
     return alive;
 }
 
@@ -454,16 +687,29 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
 {
     meshlet_lists out = { { 0 }, { 0 }, { 0 } };
     list groups = { 0 };
-    local_vertices map = { SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 1), { 0 } };
-    memset(map.local_of, 0xFF, sizeof(uint32_t) * (mesh->vertex_count + 1));
-    bool levels = cluster_lod && mesh->morph_count == 0;
+    welding welded = weld(context, mesh);
+    growing grow = { { SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 1), { 0 } },
+                     { SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 1), { 0 } }, welded.place };
+    memset(grow.vertices.local_of, 0xFF, sizeof(uint32_t) * (mesh->vertex_count + 1));
+    memset(grow.places.local_of, 0xFF, sizeof(uint32_t) * (mesh->vertex_count + 1));
+    local_vertices *map = &grow.vertices;
+    bool levels = cluster_lod;
     const uint32_t *parts = levels ? parts_of(context, mesh) : NULL;
+    morph_moves moves = { NULL, NULL, NULL };
+    uint32_t *class_local = NULL, *wedge_local = NULL;
+    if (levels) {
+        if (mesh->morph_count > 0) moves = moves_of(context, mesh);
+        class_local = SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 1);
+        wedge_local = SCRATCH_ARRAY(context, uint32_t, mesh->vertex_count + 1);
+        memset(class_local, 0xFF, sizeof(uint32_t) * (mesh->vertex_count + 1));
+        memset(wedge_local, 0xFF, sizeof(uint32_t) * (mesh->vertex_count + 1));
+    }
     uint32_t level_count = 1;
 
     for (uint32_t surface = 0; surface < mesh->surface_count; surface++) {
         const fx_import_surface *run = &mesh->surfaces[surface];
         uint32_t level_start = out.meshlets.count;
-        grow_meshlets(context, mesh, &map, mesh->indices + run->first_index, run->index_count / 3, surface, 0, &out);
+        grow_meshlets(context, mesh, &grow, mesh->indices + run->first_index, run->index_count / 3, surface, 0, &out);
         uint32_t level = 0;
         /* Coarser and coarser, while there is more than one meshlet to group. */
         while (levels && level + 1 < MAX_LEVELS) {
@@ -486,17 +732,18 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
             }
             qsort(order, count, sizeof(ordered), by_key);
             bool coarser = false;
-            for (uint32_t start = 0; start < count; start += GROUP_SIZE) {
-                uint32_t members = min_u32(GROUP_SIZE, count - start);
-                /* The group's triangles, as mesh vertices; its sphere and error round its meshlets'. */
+            for (uint32_t start = 0, members = 0; start < count; start += members) {
+                /* Meshlets in order until there are triangles enough to halve: a mesh written flat has small ones. */
                 uint32_t triangle_total = 0;
-                float group_error = 0, group_center[3], group_radius;
                 meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
+                for (members = 0; start + members < count && members < GROUP_MOST && triangle_total <= GROUP_TRIANGLES; members++)
+                    triangle_total += meshlets[order[start + members].meshlet].triangle_count;
+                /* The group's triangles, as mesh vertices; its sphere and error round its meshlets'. */
+                float group_error = 0, group_center[3], group_radius;
                 memcpy(group_center, meshlets[order[start].meshlet].lod_center, sizeof group_center);
                 group_radius = meshlets[order[start].meshlet].lod_radius;
                 for (uint32_t at = 0; at < members; at++) {
                     const fx_import_meshlet *member = &meshlets[order[start + at].meshlet];
-                    triangle_total += member->triangle_count;
                     group_error = maxf(group_error, member->lod_error);
                     merge_spheres(group_center, &group_radius, member->lod_center, member->lod_radius);
                 }
@@ -508,20 +755,36 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                     const uint8_t *triangles = LIST_AT(out.triangles, uint8_t) + member->triangle_offset;
                     for (uint32_t corner = 0; corner < member->triangle_count * 3; corner++) corners[written++] = vertices[triangles[corner]];
                 }
-                /* Locally: what is kept fixed is the group's border, where two parts meet, and where pictures part. */
-                for (uint32_t at = 0; at < written; at++) corners[at] = make_local(context, &map, corners[at]);
-                uint32_t local_count = map.touched.count;
-                const uint32_t *mesh_vertex = LIST_AT(map.touched, uint32_t);
-                uint8_t *locked = SCRATCH_ARRAY(context, uint8_t, local_count + 1);
-                memset(locked, 0, local_count + 1);
-                /* An edge used once is a border: its two ends are kept. */
+                /* Locally, by class: what is kept fixed is the group's border and where two parts meet. */
+                for (uint32_t at = 0; at < written; at++) corners[at] = make_local(context, map, corners[at]);
+                uint32_t local_count = map->touched.count;
+                const uint32_t *mesh_vertex = LIST_AT(map->touched, uint32_t);
+                group_vertices local = { local_count, mesh_vertex, SCRATCH_ARRAY(context, uint32_t, local_count + 1),
+                                         SCRATCH_ARRAY(context, uint32_t, local_count + 1), SCRATCH_ARRAY(context, uint32_t, local_count + 1),
+                                         SCRATCH_ARRAY(context, uint8_t, local_count + 1) };
+                memset(local.locked, 0, local_count + 1);
+                uint32_t *last_of_class = SCRATCH_ARRAY(context, uint32_t, local_count + 1);
+                for (uint32_t vertex = 0; vertex < local_count; vertex++) {
+                    uint32_t place = welded.place[mesh_vertex[vertex]], wedge = welded.wedge[mesh_vertex[vertex]];
+                    if (class_local[place] == NOT_LOCAL) class_local[place] = vertex;
+                    if (wedge_local[wedge] == NOT_LOCAL) wedge_local[wedge] = vertex;
+                    local.class_of[vertex] = class_local[place];
+                    local.wedge_of[vertex] = wedge_local[wedge];
+                    local.next_of_class[vertex] = NOT_LOCAL;
+                    if (local.class_of[vertex] != vertex) local.next_of_class[last_of_class[local.class_of[vertex]]] = vertex;
+                    last_of_class[local.class_of[vertex]] = vertex;
+                }
+                for (uint32_t vertex = 0; vertex < local_count; vertex++)
+                    class_local[welded.place[mesh_vertex[vertex]]] = wedge_local[welded.wedge[mesh_vertex[vertex]]] = NOT_LOCAL;
+                /* An edge of two classes used by other than two triangles is a border, or where the surface is not
+                 * one sheet: its two ends are kept. */
                 uint32_t edge_room = 16;
                 while (edge_room < written * 2) edge_room *= 2;
                 uint64_t *edge_keys = SCRATCH_ARRAY(context, uint64_t, edge_room);
                 uint32_t *edge_uses = SCRATCH_ARRAY(context, uint32_t, edge_room);
                 memset(edge_keys, 0xFF, sizeof(uint64_t) * edge_room);
                 for (uint32_t at = 0; at < written; at++) {
-                    uint32_t a = corners[at], b = corners[at - at % 3 + (at % 3 + 1) % 3];
+                    uint32_t a = local.class_of[corners[at]], b = local.class_of[corners[at - at % 3 + (at % 3 + 1) % 3]];
                     uint64_t key = a < b ? (uint64_t)a << 32 | b : (uint64_t)b << 32 | a;
                     uint32_t slot = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 40) & (edge_room - 1);
                     while (edge_keys[slot] != UINT64_MAX && edge_keys[slot] != key) slot = (slot + 1) & (edge_room - 1);
@@ -530,15 +793,15 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                         edge_uses[slot] = 0;
                     }
                     edge_uses[slot]++;
-                    if (parts != NULL && parts[mesh_vertex[a]] != parts[mesh_vertex[b]]) locked[a] = locked[b] = 1;
+                    if (parts != NULL && parts[mesh_vertex[a]] != parts[mesh_vertex[b]]) local.locked[a] = local.locked[b] = 1;
                 }
                 for (uint32_t slot = 0; slot < edge_room; slot++)
-                    if (edge_keys[slot] != UINT64_MAX && edge_uses[slot] == 1) locked[edge_keys[slot] >> 32] = locked[edge_keys[slot] & 0xFFFFFFFF] = 1;
+                    if (edge_keys[slot] != UINT64_MAX && edge_uses[slot] != 2) local.locked[edge_keys[slot] >> 32] = local.locked[edge_keys[slot] & 0xFFFFFFFF] = 1;
                 uint32_t triangle_count = written / 3;
                 float simplified_error = 0;
-                uint32_t left = simplify(context, mesh->positions, mesh_vertex, locked, local_count, corners, triangle_count, triangle_count / 2, &simplified_error);
+                uint32_t left = simplify(context, mesh, moves.first != NULL ? &moves : NULL, &local, corners, triangle_count, triangle_count / 2, &simplified_error);
                 for (uint32_t at = 0; at < left * 3; at++) corners[at] = mesh_vertex[corners[at]];
-                clear_local(&map);
+                clear_local(map);
 
                 fx_import_meshlet_group *group = LIST_PUSH(context->scratch, &groups, fx_import_meshlet_group);
                 uint32_t group_index = groups.count - 1;
@@ -561,9 +824,10 @@ void meshlets_build(import_context *context, fx_import_mesh *mesh, bool cluster_
                 }
                 if (stuck) continue;
                 uint32_t made_from = out.meshlets.count;
-                grow_meshlets(context, mesh, &map, corners, left, surface, level + 1, &out);
+                grow_meshlets(context, mesh, &grow, corners, left, surface, level + 1, &out);
                 meshlets = LIST_AT(out.meshlets, fx_import_meshlet);
                 for (uint32_t at = made_from; at < out.meshlets.count; at++) {
+                    meshlets[at].source = group_index;
                     meshlets[at].lod_error = error;
                     memcpy(meshlets[at].lod_center, group_center, sizeof group_center);
                     meshlets[at].lod_radius = group_radius;

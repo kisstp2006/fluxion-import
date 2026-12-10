@@ -113,6 +113,32 @@ public sealed unsafe class ImportedModel : IDisposable
         }
     }
 
+    /// <summary>A model of one mesh made in code, copied, with its tangents and the meshlets and cluster levels
+    /// <paramref name="flags"/> asks for (<see cref="ImportFlags.Meshlets"/>, <see cref="ImportFlags.ClusterLod"/>), as
+    /// a read model's are made. <paramref name="uvs"/> may be empty for none, <paramref name="surfaces"/> empty for one
+    /// surface of every triangle.</summary>
+    public static ImportedModel FromMesh(ReadOnlySpan<Vector3> positions, ReadOnlySpan<Vector3> normals, ReadOnlySpan<Vector2> uvs,
+                                         ReadOnlySpan<uint> indices, ReadOnlySpan<MeshSurface> surfaces, ImportFlags flags)
+    {
+        if (normals.Length != positions.Length || (!uvs.IsEmpty && uvs.Length != positions.Length))
+            throw new ArgumentException("a mesh has a normal, and a place on its pictures or none, for each vertex");
+        fixed (Vector3* places = positions, turns = normals)
+        fixed (Vector2* coordinates = uvs)
+        fixed (uint* corners = indices)
+        fixed (MeshSurface* runs = surfaces)
+        {
+            var input = new Native.MeshInput
+            {
+                VertexCount = (uint)positions.Length, IndexCount = (uint)indices.Length, SurfaceCount = (uint)surfaces.Length,
+                Positions = places, Normals = turns, Uv0 = uvs.IsEmpty ? null : coordinates, Indices = corners,
+                Surfaces = surfaces.IsEmpty ? null : runs,
+            };
+            Native.Scene* scene;
+            Native.Check(Native.MeshScene(&input, (uint)flags, &scene));
+            return new ImportedModel(scene, default);
+        }
+    }
+
     /// <summary>The bytes <see cref="ImportOptions.Fetch"/> gave, pinned until the core is done with them.</summary>
     private sealed class FetchState(Func<string, byte[]?> fetch)
     {

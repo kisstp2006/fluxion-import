@@ -10,7 +10,8 @@
  *   endpoints, sixteen steps: light past one.
  * Each line is found along the block's main axis, then its ends are worked
  * out again by least squares from the steps its pixels took. Decoding reads
- * the modes written here. */
+ * the modes written here, and for checking a DDS picture's BC1, BC3 and
+ * BC4 as well. */
 
 #include <float.h>
 
@@ -481,17 +482,45 @@ static bool bc6_decode(const uint8_t *block, float *rgba)
 
 /* ------------------------------------------------------------------- API */
 
+/* The formats made here. */
 static bool is_block_format(uint32_t format)
 {
     return format == FX_IMPORT_FORMAT_BC7 || format == FX_IMPORT_FORMAT_BC7_SRGB || format == FX_IMPORT_FORMAT_BC5 || format == FX_IMPORT_FORMAT_BC6H;
+}
+
+/* A block's bytes, or nought for a format of pixels. */
+static uint32_t block_bytes(uint32_t format)
+{
+    if (is_block_format(format) || (format >= FX_IMPORT_FORMAT_BC3 && format <= FX_IMPORT_FORMAT_BC3_SRGB)) return BLOCK_BYTES;
+    return format == FX_IMPORT_FORMAT_BC1 || format == FX_IMPORT_FORMAT_BC1_SRGB || format == FX_IMPORT_FORMAT_BC4 ? BLOCK_BYTES / 2 : 0;
+}
+
+/* A BC1 block's colours: two ends in 5:6:5 and two between, or one between and none at all where the first end is
+ * not the larger and `four` is not asked, as in BC3. */
+static void bc1_decode(const uint8_t *block, uint8_t *rgba, bool four)
+{
+    uint32_t ends[2] = { block[0] | (uint32_t)block[1] << 8, block[2] | (uint32_t)block[3] << 8 };
+    int palette[4][4];
+    for (uint32_t end = 0; end < 2; end++) {
+        uint32_t red = ends[end] >> 11, green = ends[end] >> 5 & 63, blue = ends[end] & 31;
+        palette[end][0] = (int)(red << 3 | red >> 2), palette[end][1] = (int)(green << 2 | green >> 4), palette[end][2] = (int)(blue << 3 | blue >> 2);
+        palette[end][3] = 255;
+    }
+    bool between_two = four || ends[0] > ends[1];
+    for (uint32_t channel = 0; channel < 4; channel++) {
+        palette[2][channel] = between_two ? (2 * palette[0][channel] + palette[1][channel]) / 3 : (palette[0][channel] + palette[1][channel]) / 2;
+        palette[3][channel] = between_two ? (palette[0][channel] + 2 * palette[1][channel]) / 3 : 0;
+    }
+    uint32_t indices = block[4] | (uint32_t)block[5] << 8 | (uint32_t)block[6] << 16 | (uint32_t)block[7] << 24;
+    for (uint32_t pixel = 0; pixel < BLOCK_PIXELS; pixel++)
+        for (uint32_t channel = 0; channel < 4; channel++) rgba[pixel * 4 + channel] = (uint8_t)palette[indices >> (pixel * 2) & 3][channel];
 }
 
 uint64_t fx_import_compressed_size(uint32_t format, uint32_t width, uint32_t height)
 {
     if (format == FX_IMPORT_FORMAT_RGBA8 || format == FX_IMPORT_FORMAT_RGBA8_SRGB) return (uint64_t)width * height * 4;
     if (format == FX_IMPORT_FORMAT_RGBA32F) return (uint64_t)width * height * 16;
-    if (!is_block_format(format)) return 0;
-    return (uint64_t)((width + 3) / 4) * ((height + 3) / 4) * BLOCK_BYTES;
+    return (uint64_t)((width + 3) / 4) * ((height + 3) / 4) * block_bytes(format);
 }
 
 fx_import_status fx_import_compress(uint32_t format, const void *pixels, uint32_t width, uint32_t height, uint8_t *out)
@@ -525,20 +554,29 @@ fx_import_status fx_import_compress(uint32_t format, const void *pixels, uint32_
 
 fx_import_status fx_import_decompress(uint32_t format, const uint8_t *blocks, uint32_t width, uint32_t height, void *pixels)
 {
-    if (pixels == NULL || blocks == NULL || width == 0 || height == 0 || !is_block_format(format)) return FX_IMPORT_INVALID_ARGUMENT;
+    uint32_t size = block_bytes(format);
+    if (pixels == NULL || blocks == NULL || width == 0 || height == 0 || size == 0) return FX_IMPORT_INVALID_ARGUMENT;
     bool hdr = format == FX_IMPORT_FORMAT_BC6H;
     uint32_t columns = (width + 3) / 4, rows = (height + 3) / 4;
     for (uint32_t row = 0; row < rows; row++)
         for (uint32_t column = 0; column < columns; column++) {
-            const uint8_t *block = blocks + ((size_t)row * columns + column) * BLOCK_BYTES;
+            const uint8_t *block = blocks + ((size_t)row * columns + column) * size;
             uint8_t bytes[BLOCK_PIXELS * 4];
             float numbers[BLOCK_PIXELS * 4];
             if (hdr) {
                 if (!bc6_decode(block, numbers)) return FX_IMPORT_UNSUPPORTED_MODEL;
-            } else if (format == FX_IMPORT_FORMAT_BC5) {
+            } else if (format == FX_IMPORT_FORMAT_BC5 || format == FX_IMPORT_FORMAT_BC4) {
                 bc4_decode(block, bytes, 4);
-                bc4_decode(block + 8, bytes + 1, 4);
-                for (uint32_t pixel = 0; pixel < BLOCK_PIXELS; pixel++) bytes[pixel * 4 + 2] = 0, bytes[pixel * 4 + 3] = 255;
+                if (format == FX_IMPORT_FORMAT_BC5) bc4_decode(block + 8, bytes + 1, 4);
+                for (uint32_t pixel = 0; pixel < BLOCK_PIXELS; pixel++) {
+                    if (format == FX_IMPORT_FORMAT_BC4) bytes[pixel * 4 + 1] = 0;
+                    bytes[pixel * 4 + 2] = 0, bytes[pixel * 4 + 3] = 255;
+                }
+            } else if (format == FX_IMPORT_FORMAT_BC1 || format == FX_IMPORT_FORMAT_BC1_SRGB) {
+                bc1_decode(block, bytes, false);
+            } else if (format == FX_IMPORT_FORMAT_BC3 || format == FX_IMPORT_FORMAT_BC3_SRGB) {
+                bc1_decode(block + 8, bytes, true);
+                bc4_decode(block, bytes + 3, 4);
             } else if (!bc7_decode(block, bytes)) {
                 return FX_IMPORT_UNSUPPORTED_MODEL;
             }

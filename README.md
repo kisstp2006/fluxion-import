@@ -21,9 +21,9 @@ it while it runs:
 | Made | |
 | --- | --- |
 | Meshlets | At most 64 vertices and 124 triangles of one surface, with a bounding sphere and a cone for culling. |
-| Cluster levels | Meshlets grouped four at a time by where they are, simplified together, and cut again, level after level, each with its error, rising as it coarsens. |
+| Cluster levels | Meshlets grouped by where they are until a group has triangles enough to halve, simplified together - across hard edges, flat normals and blend shapes, keeping the pictures' seams - and cut again, level after level, each with its error, rising as it coarsens, and the group it was made from, so a renderer can stream a group at a time. |
 | Toon data | Outline normals smoothed across seams, an avatar's face, face details, hair and body told apart, its head fitted with an ellipsoid and the face's normals bent round it. |
-| Pictures | Decoded, mipped and compressed: colour and data to BC7, a normal map to BC5, light past one to BC6H; halved until they fit a size, where one is given. |
+| Pictures | Decoded, mipped and compressed: colour and data to BC7, a normal map to BC5, light past one to BC6H; halved until they fit a size, where one is given. A DDS picture's BC1, BC3, BC4, BC5, BC6H or BC7 blocks are kept as they are, with its mips. |
 | Clips | The animations as an `.anim` library, the same kind of asset as one keyed by hand: bone, morph, humanoid and expression tracks, a cubic spline sampled into straight keys, and the keys a straight line would give dropped where asked. |
 
 ```c
@@ -44,6 +44,10 @@ model before its pictures are compressed reads it with fewer flags and calls
 `fx_import_process_mesh` and `fx_import_process_image` for each part later,
 on as many threads as it likes - each part is its own - then
 `fx_import_finish_toon` once every mesh has its toon data.
+
+**A mesh made in code gets the same.** `fx_import_mesh_scene` takes its
+positions, normals, coordinates, triangles and surfaces and gives back a scene
+of that one mesh, with its tangents, meshlets and cluster levels.
 
 **Everything a scene holds is in one arena**, freed with it. A picture inside
 the file is copied out of the bytes it was read from, unless
@@ -125,14 +129,22 @@ benchmark writes a summary of each, and the two importers' summaries are the
 same.
 
 The rest is work the Zig importer did not do at import, so there is nothing
-to set it beside:
+to set it beside. It was measured again once the cluster levels simplified
+across flat normals, hard edges and blend shapes, on the same machine while
+other builds ran - reading took about a third longer than in the table above,
+so these are high - with Lumberyard Bistro's exterior, an FBX of 2.8 million
+triangles, beside them:
 
 | | Meshlets | Levels and toon data | Pictures with mips | Compressed |
 | --- | --- | --- | --- | --- |
-| PlayerCharacter | 69.2 | 299.9 | 286.0 | 2364.9 |
-| FuntimeFreddy | 105.1 | 483.9 | | |
-| FuntimeAuditorium | 26.4 | 130.3 | 1254.7 | 9648.8 |
-| The avatar | 8.8 | 41.8 | 484.0 | 4396.4 |
+| PlayerCharacter | 128.5 | 652.6 | 404.8 | 3066.7 |
+| FuntimeFreddy | 284.7 | 1512.5 | | |
+| FuntimeAuditorium | 66.8 | 640.4 | 1657.7 | 12370.3 |
+| Bistro, exterior | 938.1 | 9067.7 | | |
+
+That is one thread. Each mesh's levels are work of its own:
+`fx_import_process_mesh` makes them for as many meshes at once as there are
+threads to give it.
 
 ## What it does not do
 
@@ -140,10 +152,14 @@ to set it beside:
   block. A block of two hard colours and a third loses the third, and a BC6H
   block that runs down to black is coarse near it. The pictures are made once,
   at import; the other modes are where to look if one shows.
-- **Cluster levels keep a mesh's seams.** A vertex split for its normals or
-  its UVs is locked where it is split, so a mesh written with flat normals -
-  every corner its own vertex - gets meshlets but no coarser level. A mesh
-  with morphs gets one level too: a coarser one would not move with them.
+- **Cluster levels keep the pictures' seams and a skin's joints.** Each side
+  of a seam moves only along it, onto its own side, and vertices whose
+  strongest bones differ are never joined, so a mesh cut into many small
+  charts halves more slowly. A mesh with blend shapes keeps what they move
+  far, at the cost of fewer triangles taken off there.
+- **A DDS picture is never decoded.** A cube map, a volume, DXT3 and
+  uncompressed DDS are left out with a note, and a normal map is kept as it
+  is stored, whichever way its green points.
 - **A picture that is a normal map in one material and a colour in another**
   is kept as a colour, and a note says so.
 
@@ -153,10 +169,11 @@ to set it beside:
 
 `zig build test` runs the C API from C. Most of its models are written by
 the tests themselves - a glTF with a data URI, a `.glb` with a skin, a morph,
-an animation and a PNG picture, a grid for the cluster levels, a VRM 1.0
-avatar with a face, a `.vrma`, and an FBX box written as binary and as ASCII -
-so what they check is the importer against the formats. The pictures go
-through BC7, BC5 and BC6H and back.
+an animation and a PNG picture, a grid for the cluster levels written smooth,
+flat, with a seam and with a morph, a mesh made in code, DDS pictures, a VRM
+1.0 avatar with a face, a `.vrma`, and an FBX box written as binary and as
+ASCII - so what they check is the importer against the formats. The pictures
+go through BC7, BC5 and BC6H and back.
 
 Blender's FBX test set is in `Data/UnitTests/Import/Fbx`: a static scene, a
 skinned arm, a mesh with blend shapes and a rig with two animation stacks,

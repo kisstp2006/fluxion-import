@@ -31,6 +31,8 @@ public enum ModelSource : uint
     Glb,
     FbxBinary,
     FbxAscii,
+    /// <summary>A mesh made in code, by <see cref="ImportedModel.FromMesh"/>.</summary>
+    Mesh,
 }
 
 /// <summary>What is made at import: <see cref="ImportOptions.Flags"/>, and the work
@@ -143,6 +145,14 @@ public enum TextureFormat : uint
     /// <summary>Unsigned half floats.</summary>
     Bc6h,
     Rgba32f,
+    /// <summary>Only as a DDS picture stores them, 8 bytes a block.</summary>
+    Bc1,
+    Bc1Srgb,
+    /// <summary>Only as a DDS picture stores them.</summary>
+    Bc3,
+    Bc3Srgb,
+    /// <summary>Red alone, only as a DDS picture stores it, 8 bytes a block.</summary>
+    Bc4,
 }
 
 /// <summary>How a texture is sampled.</summary>
@@ -223,6 +233,9 @@ public struct MorphDelta
 [StructLayout(LayoutKind.Sequential)]
 public struct Meshlet
 {
+    /// <summary>A level-0 meshlet's <see cref="Source"/>.</summary>
+    public const uint NoGroup = uint.MaxValue;
+
     /// <summary>Into <see cref="ModelMesh.MeshletVertices"/>.</summary>
     public uint VertexOffset;
     /// <summary>Into <see cref="ModelMesh.MeshletTriangles"/>, in bytes: three a triangle.</summary>
@@ -231,9 +244,12 @@ public struct Meshlet
     public uint TriangleCount;
     public uint Surface;
     public uint Level;
-    /// <summary>Into <see cref="ModelMesh.MeshletGroups"/>.</summary>
+    /// <summary>Into <see cref="ModelMesh.MeshletGroups"/>: the group it is in, whose error and sphere are its
+    /// <see cref="ParentError"/>, <see cref="ParentCenter"/> and <see cref="ParentRadius"/>.</summary>
     public uint Group;
-    private readonly uint _reserved;
+    /// <summary>The group it was simplified from, whose error and sphere are its <see cref="LodError"/>,
+    /// <see cref="LodCenter"/> and <see cref="LodRadius"/>; <see cref="NoGroup"/> for a level-0 meshlet.</summary>
+    public uint Source;
     /// <summary>Its own triangles' bounding sphere.</summary>
     public Vector3 Center;
     public float Radius;

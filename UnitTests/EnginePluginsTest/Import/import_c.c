@@ -458,41 +458,103 @@ static void skinned_glb(void)
 
 /* ------------------------------------------------- meshlets and their levels */
 
-static void grid_lod(void)
+/* How a test grid is written: its normals smooth, or flat (every triangle
+ * its own three vertices); with a seam of its pictures down its middle; or
+ * with a morph that lifts a disc out of it. */
+typedef enum grid_kind { GRID_SMOOTH, GRID_FLAT, GRID_SEAM, GRID_MORPHED } grid_kind;
+
+enum { GRID_CORNERS = GRID_SIDE + 1, GRID_TRIANGLES = GRID_SIDE * GRID_SIDE * 2, GRID_HALF = GRID_SIDE / 2 };
+
+/* The left chart of a seamed grid's pictures ends at this u, the right one starts at the other. */
+static const float SEAM_LEFT = 0.4f, SEAM_RIGHT = 0.6f;
+/* The morph lifts the vertices this near the middle this far. */
+static const float LIFT_RADIUS = 0.15f, LIFT = 0.3f;
+
+static float swell_at(float x, float y) { return 0.05f * sinf(x * 6) * cosf(y * 6); }
+
+static void swell_normal(float x, float y, float *normal)
 {
-    enum { CORNERS = GRID_SIDE + 1, TRIANGLES = GRID_SIDE * GRID_SIDE * 2 };
-    float *positions = malloc(sizeof(float) * 3 * CORNERS * CORNERS), *normals = malloc(sizeof(float) * 3 * CORNERS * CORNERS);
-    uint32_t *indices = malloc(sizeof(uint32_t) * 3 * TRIANGLES);
-    FX_REQUIRE(positions != NULL && normals != NULL && indices != NULL);
-    /* A gentle swell, its normals smooth: without them glTF asks for flat
-     * ones, and no two triangles would share a corner. */
-    for (uint32_t row = 0; row < CORNERS; row++)
-        for (uint32_t column = 0; column < CORNERS; column++) {
-            size_t at = ((size_t)row * CORNERS + column) * 3;
+    float slope_x = 0.3f * cosf(x * 6) * cosf(y * 6), slope_y = -0.3f * sinf(x * 6) * sinf(y * 6);
+    float length = sqrtf(slope_x * slope_x + slope_y * slope_y + 1);
+    normal[0] = -slope_x / length, normal[1] = -slope_y / length, normal[2] = 1 / length;
+}
+
+/* A gentle swell, GRID_SIDE quads a side, written as `kind` asks. */
+static bytes grid_glb(grid_kind kind)
+{
+    uint32_t columns = kind == GRID_SEAM ? GRID_CORNERS + 1 : GRID_CORNERS;
+    uint32_t vertices = kind == GRID_FLAT ? GRID_TRIANGLES * 3 : columns * GRID_CORNERS;
+    float *positions = calloc((size_t)vertices * 3, sizeof(float)), *normals = calloc((size_t)vertices * 3, sizeof(float));
+    float *uvs = calloc((size_t)vertices * 2, sizeof(float)), *lifted = calloc((size_t)vertices * 3, sizeof(float));
+    uint32_t *indices = malloc(sizeof(uint32_t) * 3 * GRID_TRIANGLES);
+    FX_REQUIRE(positions != NULL && normals != NULL && uvs != NULL && lifted != NULL && indices != NULL);
+    /* The corners: a seamed grid has its middle column twice, once for each chart. */
+    for (uint32_t row = 0; row < GRID_CORNERS && kind != GRID_FLAT; row++)
+        for (uint32_t slot = 0; slot < columns; slot++) {
+            uint32_t column = kind == GRID_SEAM && slot > GRID_HALF ? slot - 1 : slot;
+            bool right = kind == GRID_SEAM && slot > GRID_HALF;
+            size_t at = (size_t)row * columns + slot;
             float x = (float)column / GRID_SIDE, y = (float)row / GRID_SIDE;
-            positions[at] = x, positions[at + 1] = y, positions[at + 2] = 0.05f * sinf(x * 6) * cosf(y * 6);
-            float slope_x = 0.3f * cosf(x * 6) * cosf(y * 6), slope_y = -0.3f * sinf(x * 6) * sinf(y * 6);
-            float length = sqrtf(slope_x * slope_x + slope_y * slope_y + 1);
-            normals[at] = -slope_x / length, normals[at + 1] = -slope_y / length, normals[at + 2] = 1 / length;
+            positions[at * 3] = x, positions[at * 3 + 1] = y, positions[at * 3 + 2] = swell_at(x, y);
+            swell_normal(x, y, normals + at * 3);
+            uvs[at * 2] = kind != GRID_SEAM ? x : right ? SEAM_RIGHT + (x - 0.5f) * 0.8f : x * 0.8f;
+            uvs[at * 2 + 1] = y;
+            float apart = sqrtf((x - 0.5f) * (x - 0.5f) + (y - 0.5f) * (y - 0.5f));
+            if (kind == GRID_MORPHED && apart < LIFT_RADIUS) lifted[at * 3 + 2] = LIFT;
         }
     uint32_t written = 0;
     for (uint32_t row = 0; row < GRID_SIDE; row++)
         for (uint32_t column = 0; column < GRID_SIDE; column++) {
-            uint32_t corner = row * CORNERS + column;
-            uint32_t quad[6] = { corner, corner + 1, corner + CORNERS + 1, corner, corner + CORNERS + 1, corner + CORNERS };
+            uint32_t slot = kind == GRID_SEAM && column >= GRID_HALF ? column + 1 : column;
+            uint32_t corner = row * columns + slot;
+            uint32_t quad[6] = { corner, corner + 1, corner + columns + 1, corner, corner + columns + 1, corner + columns };
+            if (kind == GRID_FLAT) {
+                /* Every corner its own vertex, facing as its triangle does. */
+                for (uint32_t at = 0; at < 6; at++) {
+                    uint32_t across = quad[at] % columns, down = quad[at] / columns, vertex = written + at;
+                    float x = (float)across / GRID_SIDE, y = (float)down / GRID_SIDE;
+                    positions[vertex * 3] = x, positions[vertex * 3 + 1] = y, positions[vertex * 3 + 2] = swell_at(x, y);
+                    uvs[vertex * 2] = x, uvs[vertex * 2 + 1] = y;
+                    quad[at] = vertex;
+                }
+                for (uint32_t triangle = 0; triangle < 2; triangle++) {
+                    const float *a = positions + (size_t)(written + triangle * 3) * 3, *b = a + 3, *c = a + 6;
+                    float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+                    float face[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0] };
+                    float length = sqrtf(face[0] * face[0] + face[1] * face[1] + face[2] * face[2]);
+                    for (uint32_t corner_at = 0; corner_at < 3; corner_at++)
+                        for (uint32_t axis = 0; axis < 3; axis++) normals[(size_t)(written + triangle * 3 + corner_at) * 3 + axis] = face[axis] / length;
+                }
+            }
             memcpy(indices + written, quad, sizeof quad);
             written += 6;
         }
     gltf_writer writer = { 0 };
-    add_accessor(&writer, positions, COMPONENT_FLOAT, CORNERS * CORNERS, "VEC3");
-    add_accessor(&writer, normals, COMPONENT_FLOAT, CORNERS * CORNERS, "VEC3");
-    add_accessor(&writer, indices, COMPONENT_UNSIGNED_INT, TRIANGLES * 3, "SCALAR");
-    bytes glb = finish_glb(&writer, "\"meshes\":[{\"name\":\"Grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":2}]}],"
-                                    "\"nodes\":[{\"name\":\"Grid\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0");
-    fx_import_scene *scene = read_model(&glb, FX_IMPORT_CLUSTER_LOD);
-    const fx_import_mesh *mesh = &scene->meshes[0];
-    FX_CHECK(mesh->lod_level_count >= 3);
-    uint32_t level_zero = 0, broken_corners = 0, unordered = 0, coarsest = 0;
+    add_accessor(&writer, positions, COMPONENT_FLOAT, vertices, "VEC3");
+    add_accessor(&writer, normals, COMPONENT_FLOAT, vertices, "VEC3");
+    add_accessor(&writer, uvs, COMPONENT_FLOAT, vertices, "VEC2");
+    add_accessor(&writer, indices, COMPONENT_UNSIGNED_INT, GRID_TRIANGLES * 3, "SCALAR");
+    if (kind == GRID_MORPHED) add_accessor(&writer, lifted, COMPONENT_FLOAT, vertices, "VEC3");
+    bytes glb = finish_glb(&writer, kind == GRID_MORPHED
+        ? "\"meshes\":[{\"name\":\"Grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,"
+          "\"targets\":[{\"POSITION\":4}]}],\"extras\":{\"targetNames\":[\"Lift\"]}}],"
+          "\"nodes\":[{\"name\":\"Grid\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0"
+        : "\"meshes\":[{\"name\":\"Grid\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3}]}],"
+          "\"nodes\":[{\"name\":\"Grid\",\"mesh\":0}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0");
+    free(positions);
+    free(normals);
+    free(uvs);
+    free(lifted);
+    free(indices);
+    return glb;
+}
+
+/* What every mesh's levels hold to: meshlets in bounds, their groups and
+ * sources where they say, errors growing from a source to every group made
+ * from it, and each group's sphere round its sources'. */
+static void check_levels(const fx_import_mesh *mesh, uint32_t level_zero_triangles)
+{
+    uint32_t level_zero = 0, broken_corners = 0, unordered = 0, coarsest = 0, bad_sources = 0, loose_spheres = 0;
     for (uint32_t index = 0; index < mesh->meshlet_count; index++) {
         const fx_import_meshlet *meshlet = &mesh->meshlets[index];
         FX_CHECK(meshlet->vertex_count <= FX_IMPORT_MESHLET_VERTICES && meshlet->triangle_count <= FX_IMPORT_MESHLET_TRIANGLES && meshlet->triangle_count > 0);
@@ -506,11 +568,259 @@ static void grid_lod(void)
         FX_REQUIRE(meshlet->group < mesh->meshlet_group_count);
         const fx_import_meshlet_group *group = &mesh->meshlet_groups[meshlet->group];
         FX_CHECK(index >= group->first_meshlet && index < group->first_meshlet + group->meshlet_count);
+        FX_CHECK(group->level == meshlet->level && group->error == meshlet->parent_error);
+        if (meshlet->level == 0) {
+            bad_sources += meshlet->source != FX_IMPORT_NO_GROUP || meshlet->lod_error != 0;
+            continue;
+        }
+        if (meshlet->source >= mesh->meshlet_group_count) {
+            bad_sources++;
+            continue;
+        }
+        const fx_import_meshlet_group *source = &mesh->meshlet_groups[meshlet->source];
+        bad_sources += source->level + 1 != meshlet->level || source->error != meshlet->lod_error || source->error >= group->error;
+        bad_sources += source->radius != meshlet->lod_radius || memcmp(source->center, meshlet->lod_center, sizeof source->center) != 0;
+        float apart = sqrtf((group->center[0] - source->center[0]) * (group->center[0] - source->center[0]) +
+                            (group->center[1] - source->center[1]) * (group->center[1] - source->center[1]) +
+                            (group->center[2] - source->center[2]) * (group->center[2] - source->center[2]));
+        loose_spheres += apart + source->radius > group->radius * 1.0001f + 1e-6f;
     }
     FX_CHECK(broken_corners == 0 && unordered == 0 && coarsest > 0);
-    FX_CHECK(level_zero == TRIANGLES);
+    FX_CHECK(bad_sources == 0 && loose_spheres == 0);
+    FX_CHECK(level_zero == level_zero_triangles);
+}
+
+/* A mesh vertex's place, moved by the mesh's first morph at full weight when asked. */
+static void place_of(const fx_import_mesh *mesh, const float *moved, uint32_t vertex, float *place)
+{
+    for (uint32_t axis = 0; axis < 3; axis++) place[axis] = mesh->positions[(size_t)vertex * 3 + axis] + (moved != NULL ? moved[(size_t)vertex * 3 + axis] : 0);
+}
+
+/* How far a point is from a triangle. */
+static float to_triangle(const float *point, const float *a, const float *b, const float *c)
+{
+    float ab[3], ac[3], ap[3], closest[3];
+    for (uint32_t axis = 0; axis < 3; axis++) ab[axis] = b[axis] - a[axis], ac[axis] = c[axis] - a[axis], ap[axis] = point[axis] - a[axis];
+#define DOT3(first, second) ((first)[0] * (second)[0] + (first)[1] * (second)[1] + (first)[2] * (second)[2])
+    float d1 = DOT3(ab, ap), d2 = DOT3(ac, ap);
+    float bp[3], cp[3];
+    for (uint32_t axis = 0; axis < 3; axis++) bp[axis] = point[axis] - b[axis], cp[axis] = point[axis] - c[axis];
+    float d3 = DOT3(ab, bp), d4 = DOT3(ac, bp), d5 = DOT3(ab, cp), d6 = DOT3(ac, cp);
+    float va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
+#undef DOT3
+    if (d1 <= 0 && d2 <= 0) memcpy(closest, a, sizeof closest);
+    else if (d3 >= 0 && d4 <= d3) memcpy(closest, b, sizeof closest);
+    else if (d6 >= 0 && d5 <= d6) memcpy(closest, c, sizeof closest);
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) for (uint32_t axis = 0; axis < 3; axis++) closest[axis] = a[axis] + ab[axis] * (d1 / (d1 - d3));
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0) for (uint32_t axis = 0; axis < 3; axis++) closest[axis] = a[axis] + ac[axis] * (d2 / (d2 - d6));
+    else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+        float along = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        for (uint32_t axis = 0; axis < 3; axis++) closest[axis] = b[axis] + (c[axis] - b[axis]) * along;
+    } else {
+        float sum = 1 / (va + vb + vc), v = vb * sum, w = vc * sum;
+        for (uint32_t axis = 0; axis < 3; axis++) closest[axis] = a[axis] + ab[axis] * v + ac[axis] * w;
+    }
+    float apart[3] = { point[0] - closest[0], point[1] - closest[1], point[2] - closest[2] };
+    return sqrtf(apart[0] * apart[0] + apart[1] * apart[1] + apart[2] * apart[2]);
+}
+
+static void grid_lod(void)
+{
+    for (grid_kind kind = GRID_SMOOTH; kind <= GRID_MORPHED; kind++) {
+        bytes glb = grid_glb(kind);
+        fx_import_scene *scene = read_model(&glb, FX_IMPORT_CLUSTER_LOD);
+        const fx_import_mesh *mesh = &scene->meshes[0];
+        /* Flat normals, a seam and a morph no longer keep a mesh at one level. */
+        FX_CHECK(mesh->lod_level_count >= 3);
+        check_levels(mesh, GRID_TRIANGLES);
+        uint32_t across_seam = 0, strayed = 0, unflat = 0;
+        float *moved = NULL;
+        if (kind == GRID_MORPHED) {
+            FX_REQUIRE(mesh->morph_count == 1);
+            moved = calloc((size_t)mesh->vertex_count * 3, sizeof(float));
+            FX_REQUIRE(moved != NULL);
+            for (uint32_t at = 0; at < mesh->morphs[0].delta_count; at++)
+                memcpy(moved + (size_t)mesh->morphs[0].deltas[at].vertex * 3, mesh->morphs[0].deltas[at].position, sizeof(float) * 3);
+        }
+        for (uint32_t index = 0; index < mesh->meshlet_count; index++) {
+            const fx_import_meshlet *meshlet = &mesh->meshlets[index];
+            const uint32_t *vertices = mesh->meshlet_vertices + meshlet->vertex_offset;
+            for (uint32_t triangle = 0; triangle < meshlet->triangle_count; triangle++) {
+                const uint8_t *corner = mesh->meshlet_triangles + meshlet->triangle_offset + triangle * 3;
+                uint32_t three[3] = { vertices[corner[0]], vertices[corner[1]], vertices[corner[2]] };
+                if (kind == GRID_SEAM) {
+                    /* Each triangle's coordinates all on one side of the seam. */
+                    uint32_t left = 0;
+                    for (uint32_t at = 0; at < 3; at++) left += mesh->uv0[(size_t)three[at] * 2] <= SEAM_LEFT + 1e-6f;
+                    across_seam += left != 0 && left != 3;
+                }
+                if (kind == GRID_FLAT && meshlet->level > 0) {
+                    /* A flat grid's coarser triangles take normals near their own face's: within about thirty degrees,
+                     * as the coarsest lean more than the swell anywhere does. */
+                    float a[3], b[3], c[3];
+                    place_of(mesh, NULL, three[0], a), place_of(mesh, NULL, three[1], b), place_of(mesh, NULL, three[2], c);
+                    float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+                    float face[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0] };
+                    float length = sqrtf(face[0] * face[0] + face[1] * face[1] + face[2] * face[2]);
+                    for (uint32_t at = 0; at < 3 && length > 0; at++) {
+                        const float *normal = mesh->normals + (size_t)three[at] * 3;
+                        unflat += (face[0] * normal[0] + face[1] * normal[1] + face[2] * normal[2]) / length < 0.85f;
+                    }
+                }
+                if (kind == GRID_MORPHED && meshlet->level > 0) {
+                    /* With the disc lifted, a coarser triangle's middle stays near the lifted grid, within twice its error. */
+                    float a[3], b[3], c[3], middle[3];
+                    place_of(mesh, moved, three[0], a), place_of(mesh, moved, three[1], b), place_of(mesh, moved, three[2], c);
+                    for (uint32_t axis = 0; axis < 3; axis++) middle[axis] = (a[axis] + b[axis] + c[axis]) / 3;
+                    float nearest = FLT_MAX;
+                    for (uint32_t fine = 0; fine < mesh->index_count; fine += 3) {
+                        float p[3], q[3], r[3];
+                        place_of(mesh, moved, mesh->indices[fine], p), place_of(mesh, moved, mesh->indices[fine + 1], q);
+                        place_of(mesh, moved, mesh->indices[fine + 2], r);
+                        if (fabsf(p[0] - middle[0]) > 0.1f || fabsf(p[1] - middle[1]) > 0.1f) continue;
+                        float apart = to_triangle(middle, p, q, r);
+                        nearest = apart < nearest ? apart : nearest;
+                    }
+                    strayed += nearest > 2 * meshlet->lod_error + 0.02f;
+                }
+            }
+        }
+        FX_CHECK(across_seam == 0);
+        FX_CHECK(unflat == 0);
+        FX_CHECK(strayed == 0);
+        if (strayed != 0 || unflat != 0 || mesh->lod_level_count < 3)
+            fprintf(stderr, "grid %d: %u levels, %u triangles strayed, %u corners far from their face\n", (int)kind, mesh->lod_level_count, strayed, unflat);
+        free(moved);
+        fx_import_free(scene);
+        forget(&glb);
+    }
+}
+
+/* A DDS picture PICTURE_SIDE a side: `code` its four characters, `dxgi` its
+ * format after them where they say DX10, `mips` levels claimed and `whole`
+ * of them there, every block `block`. */
+static bytes dds_of(const char *code, uint32_t dxgi, const uint8_t *block, uint32_t block_size, uint32_t mips, uint32_t whole)
+{
+    enum { WORDS = 32, CAPS_TEXTURE_MIPS = 0x401008, HEADER_FLAGS = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000, FOUR_CC = 0x4 };
+    uint32_t header[WORDS] = { 0 };
+    memcpy(&header[0], "DDS ", 4);
+    header[1] = 124, header[2] = HEADER_FLAGS, header[3] = header[4] = PICTURE_SIDE, header[7] = mips;
+    header[19] = 32, header[20] = FOUR_CC, header[27] = CAPS_TEXTURE_MIPS;
+    memcpy(&header[21], code, 4);
+    bytes out = { 0 };
+    put(&out, header, sizeof header);
+    if (strcmp(code, "DX10") == 0) {
+        uint32_t ten[5] = { dxgi, 3, 0, 1, 0 };
+        put(&out, ten, sizeof ten);
+    }
+    for (uint32_t mip = 0; mip < whole; mip++) {
+        uint32_t side = PICTURE_SIDE >> mip ? PICTURE_SIDE >> mip : 1, blocks = ((side + 3) / 4) * ((side + 3) / 4);
+        for (uint32_t at = 0; at < blocks; at++) put(&out, block, block_size);
+    }
+    return out;
+}
+
+/* A DDS picture's blocks kept as they are: by the size asked, sRGB for colour, and refused where they are not read. */
+static void dds_pictures(void)
+{
+    static const uint8_t red[8] = { 0x00, 0xF8, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t two_numbers[16] = { 200, 100, 0, 0, 0, 0, 0, 0, 50, 10, 0, 0, 0, 0, 0, 0 };
+    struct { const char *code; uint32_t dxgi; const uint8_t *block; uint32_t block_size, mips, whole, max_size, format, kept_mips; } cases[] = {
+        { "DXT1", 0, red, sizeof red, 4, 4, 0, FX_IMPORT_FORMAT_BC1_SRGB, 4 },
+        { "DXT1", 0, red, sizeof red, 4, 4, 4, FX_IMPORT_FORMAT_BC1_SRGB, 3 },
+        { "DX10", 83, two_numbers, sizeof two_numbers, 4, 4, 0, FX_IMPORT_FORMAT_BC5, 4 },
+        { "DXT1", 0, red, sizeof red, 4, 2, 0, FX_IMPORT_FORMAT_BC1_SRGB, 2 },
+        { "DXT3", 0, two_numbers, sizeof two_numbers, 4, 4, 0, FX_IMPORT_FORMAT_NONE, 0 },
+    };
+    for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
+        bytes dds = dds_of(cases[index].code, cases[index].dxgi, cases[index].block, cases[index].block_size, cases[index].mips, cases[index].whole);
+        uint32_t picture_view = 0;
+        bytes glb = strip_glb(&dds, &picture_view);
+        fx_import_scene *scene = read_model(&glb, 0);
+        FX_REQUIRE(fx_import_process_image(scene, 0, FX_IMPORT_COMPRESS_IMAGES, cases[index].max_size) == FX_IMPORT_OK);
+        const fx_import_image *picture = &scene->images[0];
+        FX_CHECK(picture->format == cases[index].format && picture->mip_count == cases[index].kept_mips && picture->pixels == NULL);
+        if (cases[index].kept_mips == 0) {
+            FX_CHECK(picture->data == NULL && scene->note_count == 1 && strstr(scene->notes[0], "DDS") != NULL);
+        } else {
+            uint32_t side = cases[index].max_size > 0 ? cases[index].max_size : PICTURE_SIDE;
+            FX_CHECK(picture->width == side && picture->height == side);
+            FX_CHECK(scene->note_count == (cases[index].whole < cases[index].mips ? 1u : 0u));
+            uint8_t back[PICTURE_SIDE * PICTURE_SIDE * 4];
+            FX_REQUIRE(fx_import_decompress(picture->format, picture->data, side, side, back) == FX_IMPORT_OK);
+            const uint8_t expected[4] = { cases[index].block == red ? 255 : 200, cases[index].block == red ? 0 : 50, 0, 255 };
+            uint32_t wrong = 0;
+            for (uint32_t pixel = 0; pixel < side * side; pixel++) wrong += memcmp(back + pixel * 4, expected, 4) != 0;
+            FX_CHECK(wrong == 0);
+            uint64_t total = 0;
+            uint32_t misplaced = 0;
+            for (uint32_t mip = 0; mip < picture->mip_count; mip++) {
+                misplaced += picture->mip_offsets[mip] != total;
+                total += picture->mip_sizes[mip];
+            }
+            FX_CHECK(misplaced == 0);
+            FX_CHECK(picture->data_size == total && picture->mip_sizes[picture->mip_count - 1] == cases[index].block_size);
+        }
+        fx_import_free(scene);
+        forget(&glb);
+        forget(&dds);
+    }
+}
+
+/* A mesh made in code, as the engine's boxes and spheres are: the swell in two
+ * surfaces, its levels as a read mesh's, and what is wrong with one refused. */
+static void mesh_from_code(void)
+{
+    enum { VERTICES = GRID_CORNERS * GRID_CORNERS, HALF_INDICES = GRID_TRIANGLES * 3 / 2 };
+    float *positions = malloc(sizeof(float) * 3 * VERTICES), *normals = malloc(sizeof(float) * 3 * VERTICES);
+    uint32_t *indices = malloc(sizeof(uint32_t) * 3 * GRID_TRIANGLES);
+    FX_REQUIRE(positions != NULL && normals != NULL && indices != NULL);
+    for (uint32_t row = 0; row < GRID_CORNERS; row++)
+        for (uint32_t column = 0; column < GRID_CORNERS; column++) {
+            uint32_t at = row * GRID_CORNERS + column;
+            float x = (float)column / GRID_SIDE, y = (float)row / GRID_SIDE;
+            positions[at * 3] = x, positions[at * 3 + 1] = y, positions[at * 3 + 2] = swell_at(x, y);
+            swell_normal(x, y, normals + at * 3);
+        }
+    uint32_t written = 0;
+    for (uint32_t row = 0; row < GRID_SIDE; row++)
+        for (uint32_t column = 0; column < GRID_SIDE; column++) {
+            uint32_t corner = row * GRID_CORNERS + column;
+            uint32_t quad[6] = { corner, corner + 1, corner + GRID_CORNERS + 1, corner, corner + GRID_CORNERS + 1, corner + GRID_CORNERS };
+            memcpy(indices + written, quad, sizeof quad);
+            written += 6;
+        }
+    fx_import_surface surfaces[2] = { { 0, HALF_INDICES, 0, 0 }, { HALF_INDICES, HALF_INDICES, 1, 0 } };
+    fx_import_mesh_input input = { VERTICES, GRID_TRIANGLES * 3, 2, 0, positions, normals, NULL, indices, surfaces };
+    fx_import_scene *scene = NULL;
+    FX_REQUIRE(fx_import_mesh_scene(&input, FX_IMPORT_CLUSTER_LOD, &scene) == FX_IMPORT_OK && scene != NULL);
+    FX_CHECK(scene->source == FX_IMPORT_SOURCE_MESH && scene->mesh_count == 1 && scene->node_count == 0 && scene->material_count == 0);
+    const fx_import_mesh *mesh = &scene->meshes[0];
+    FX_CHECK(mesh->vertex_count == VERTICES && mesh->surface_count == 2 && mesh->surfaces[1].material == 1);
+    FX_CHECK(mesh->tangents != NULL && mesh->uv0 != NULL && mesh->uv0[2] == 0);
+    FX_CHECK(near(mesh->bounds_max[0], 1, 1e-6f) && near(mesh->bounds_max[1], 1, 1e-6f));
+    FX_CHECK(mesh->lod_level_count >= 3);
+    check_levels(mesh, GRID_TRIANGLES);
+    /* Each meshlet keeps to one surface, and the two halves meet without a crack at every level. */
+    uint32_t mixed = 0;
+    for (uint32_t index = 0; index < mesh->meshlet_count; index++) {
+        const fx_import_meshlet *meshlet = &mesh->meshlets[index];
+        for (uint32_t corner = 0; corner < meshlet->triangle_count * 3; corner++) {
+            uint32_t vertex = mesh->meshlet_vertices[meshlet->vertex_offset + mesh->meshlet_triangles[meshlet->triangle_offset + corner]];
+            mixed += meshlet->surface == 0 ? positions[vertex * 3 + 1] > 0.5f + 1e-6f : positions[vertex * 3 + 1] < 0.5f - 1e-6f;
+        }
+    }
+    FX_CHECK(mixed == 0);
     fx_import_free(scene);
-    forget(&glb);
+    /* Only what makes a mesh is taken: a corner past the vertices, a surface past the triangles, no normals. */
+    indices[7] = VERTICES;
+    FX_CHECK(fx_import_mesh_scene(&input, FX_IMPORT_MESHLETS, &scene) == FX_IMPORT_INVALID_ARGUMENT && scene == NULL);
+    indices[7] = 0;
+    surfaces[1].index_count += 3;
+    FX_CHECK(fx_import_mesh_scene(&input, FX_IMPORT_MESHLETS, &scene) == FX_IMPORT_INVALID_ARGUMENT);
+    surfaces[1].index_count -= 3;
+    input.normals = NULL;
+    FX_CHECK(fx_import_mesh_scene(&input, FX_IMPORT_MESHLETS, &scene) == FX_IMPORT_INVALID_ARGUMENT);
     free(positions);
     free(normals);
     free(indices);
@@ -1038,6 +1348,8 @@ int main(int argc, char **argv)
     triangle_gltf();
     skinned_glb();
     grid_lod();
+    mesh_from_code();
+    dds_pictures();
     vrm_avatar();
     vrma_motion();
     fbx_twins();
