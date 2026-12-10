@@ -897,18 +897,21 @@ static void read_skin(fbx_reading *reading, const fbx_object *geometry, uint32_t
         }
         uint16_t joint = (uint16_t)joints.count;
         *LIST_PUSH(context->scratch, &joints, uint32_t) = (uint32_t)bone->output;
-        /* The bind matrix: the mesh at bind time, to the bone at bind time. */
-        mat4 mesh_bind = mat4_identity(), bone_bind = mat4_identity();
+        /* The inverse bind: Transform, the mesh at bind time in the bone's space at bind time, which TransformLink,
+         * the bone at bind time, takes to where the mesh then was. With no Transform, the mesh was at the origin. */
+        mat4 bind = mat4_identity();
         uint32_t count = 0;
         const double *transform = fbx_doubles(context, fbx_value(cluster->node, "Transform"), &count);
-        if (transform != NULL && count == 16)
-            for (uint32_t at = 0; at < 16; at++) mesh_bind.m[at] = (float)transform[at];
-        const double *link = fbx_doubles(context, fbx_value(cluster->node, "TransformLink"), &count);
-        if (link != NULL && count == 16)
-            for (uint32_t at = 0; at < 16; at++) bone_bind.m[at] = (float)link[at];
-        mat4 bone_inverse;
-        if (!mat4_invert(bone_bind, &bone_inverse)) bone_inverse = mat4_identity();
-        *LIST_PUSH(context->scratch, &binds, mat4) = converted(reading, mat4_mul(bone_inverse, mesh_bind));
+        if (transform != NULL && count == 16) {
+            for (uint32_t at = 0; at < 16; at++) bind.m[at] = (float)transform[at];
+        } else {
+            mat4 bone_bind = mat4_identity();
+            const double *link = fbx_doubles(context, fbx_value(cluster->node, "TransformLink"), &count);
+            if (link != NULL && count == 16)
+                for (uint32_t at = 0; at < 16; at++) bone_bind.m[at] = (float)link[at];
+            if (!mat4_invert(bone_bind, &bind)) bind = mat4_identity();
+        }
+        *LIST_PUSH(context->scratch, &binds, mat4) = converted(reading, bind);
         uint32_t index_count = 0, weight_count = 0;
         const int32_t *indices = fbx_ints(context, fbx_value(cluster->node, "Indexes"), &index_count);
         const double *weights = fbx_doubles(context, fbx_value(cluster->node, "Weights"), &weight_count);

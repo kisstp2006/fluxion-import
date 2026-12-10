@@ -2,7 +2,9 @@
 // The C# binding against Blender's FBX test set and what the C tests check,
 // on JIT (`zig build test-managed`) and NativeAOT (`dotnet publish -p:PublishAot=true`).
 // An avatar of one's own is read when FLUXION_TEST_VRM names it.
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Fluxion.Import;
 
@@ -11,6 +13,7 @@ const int RampSize = 16;
 const int RampStep = 16;
 const int OpaqueAlpha = 255;
 const int RampTolerance = 4;
+const float BindTolerance = 1e-4f;
 
 int failures = 0;
 var data = Path.Combine(AppContext.BaseDirectory, "Data");
@@ -20,6 +23,38 @@ void True(bool condition, string what)
     if (condition) return;
     Console.Error.WriteLine($"failed: {what}");
     failures++;
+}
+
+// Each joint's inverse bind, times its bone where the nodes have it at rest, puts the mesh where its node is: a skin at
+// rest bends nothing.
+void BindsAtRest(ImportedModel model, string file)
+{
+    var nodes = model.Nodes;
+    Matrix4x4 Global(int node)
+    {
+        var placed = nodes[node].LocalMatrix;
+        for (var above = nodes[node].Parent; above >= 0; above = nodes[above].Parent) placed *= nodes[above].LocalMatrix;
+        return placed;
+    }
+    for (var node = 0; node < nodes.Count; node++)
+    {
+        if (nodes[node].Skin < 0) continue;
+        var skin = model.Skins[nodes[node].Skin];
+        var mesh = Global(node);
+        var size = MathF.Max(1, Largest(mesh));
+        for (var joint = 0; joint < skin.Joints.Length; joint++)
+        {
+            var off = Largest(skin.InverseBinds[joint] * Global((int)skin.Joints[joint]) - mesh);
+            True(off <= BindTolerance * size, $"{file}: joint {joint}'s inverse bind at rest puts the mesh {off} off its node");
+        }
+    }
+}
+
+static float Largest(Matrix4x4 matrix)
+{
+    var largest = 0f;
+    foreach (var value in MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<Matrix4x4, float>(ref matrix), 16)) largest = MathF.Max(largest, MathF.Abs(value));
+    return largest;
 }
 
 void Throws(ImportStatus status, Action action, string what)
@@ -60,6 +95,7 @@ foreach (var scene in new[] { "static", "skinned", "morphs", "animated" })
 {
     var options = new ImportOptions { Flags = ImportFlags.Meshlets };
     using var gltf = ImportedModel.Read(Load(scene + ".glb"), options);
+    BindsAtRest(gltf, scene + ".glb");
     foreach (var file in new[] { scene + ".fbx", scene + "_ascii.fbx" })
     {
         var bytes = Load(file);
@@ -96,6 +132,7 @@ foreach (var scene in new[] { "static", "skinned", "morphs", "animated" })
             True(skin.InverseBinds.Length == skin.Joints.Length && skin.BoneRests.Length == skin.Joints.Length, $"{file}: a bone each");
             foreach (var joint in skin.Joints) True(joint < fbx.Nodes.Count, $"{file}: a joint past the nodes");
         }
+        BindsAtRest(fbx, file);
         foreach (var material in gltf.Materials)
         {
             var found = false;
