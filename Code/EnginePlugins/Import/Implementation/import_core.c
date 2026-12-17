@@ -37,6 +37,7 @@ void *arena_alloc(arena *memory, size_t size)
     if (block == NULL) return NULL;
     block->size = capacity;
     block->used = size;
+    block->alone = size > ARENA_LARGE;
     /* A large one goes under the head, so the head's room is kept. */
     if (size > ARENA_LARGE && head != NULL) {
         block->next = head->next;
@@ -64,6 +65,19 @@ void arena_free(arena *memory)
         block = next;
     }
     memory->head = NULL;
+}
+
+bool arena_give_back(arena *memory, const void *pointer)
+{
+    for (arena_block **link = &memory->head; *link != NULL; link = &(*link)->next) {
+        arena_block *block = *link;
+        if (block->alone && (const uint8_t *)block + block_header == pointer) {
+            *link = block->next;
+            free(block);
+            return true;
+        }
+    }
+    return false;
 }
 
 char *arena_text(arena *memory, const char *text, size_t length)
@@ -133,13 +147,14 @@ void *import_scratch(import_context *context, size_t size)
     return out;
 }
 
-/* Notes come from any thread that processes a mesh or a picture. */
-static atomic_flag notes_lock = ATOMIC_FLAG_INIT;
+/* The scene's own memory: notes come from any thread that processes a mesh
+ * or a picture, and a picture is given back from any. */
+static atomic_flag memory_lock = ATOMIC_FLAG_INIT;
 
 void import_note(import_context *context, const char *format, ...)
 {
     import_scene *held = context->scene;
-    while (atomic_flag_test_and_set_explicit(&notes_lock, memory_order_acquire)) { }
+    while (atomic_flag_test_and_set_explicit(&memory_lock, memory_order_acquire)) { }
     va_list args;
     va_start(args, format);
     char *text = arena_vformat(&held->memory, format, args);
@@ -148,10 +163,10 @@ void import_note(import_context *context, const char *format, ...)
     if (slot != NULL) *slot = text;
     held->scene.notes = LIST_AT(held->notes, const char *const);
     held->scene.note_count = held->notes.count;
-    atomic_flag_clear_explicit(&notes_lock, memory_order_release);
+    atomic_flag_clear_explicit(&memory_lock, memory_order_release);
 }
 
-const uint8_t *import_fetch(import_context *context, const char *uri, size_t *size)
+const uint8_t *import_fetch(import_context *context, arena *into, const char *uri, size_t *size)
 {
     const fx_import_options *options = &context->scene->options;
     *size = 0;
@@ -159,9 +174,10 @@ const uint8_t *import_fetch(import_context *context, const char *uri, size_t *si
     size_t length = 0;
     const uint8_t *bytes = options->fetch(options->fetch_context, uri, &length);
     if (bytes == NULL) return NULL;
-    uint8_t *copy = import_scratch(context, length);
-    memcpy(copy, bytes, length);
+    uint8_t *copy = arena_alloc(into, length);
+    if (copy != NULL) memcpy(copy, bytes, length);
     if (options->release != NULL) options->release(options->fetch_context, bytes, length);
+    if (copy == NULL) import_fail(context, FX_IMPORT_OUT_OF_MEMORY);
     *size = length;
     return copy;
 }
@@ -827,4 +843,19 @@ fx_import_status fx_import_process_image(fx_import_scene *scene, uint32_t index,
     *done |= DONE_DECODED | (compress ? DONE_COMPRESSED : 0);
     arena_free(&scratch);
     return FX_IMPORT_OK;
+}
+
+void fx_import_release_image(fx_import_scene *scene, uint32_t index)
+{
+    if (scene == NULL || index >= scene->image_count) return;
+    import_scene *held = (import_scene *)scene;
+    fx_import_image *image = &SCENE_IMAGES(held)[index];
+    /* Its stored bytes where they were copied whole, and what was made of them. */
+    while (atomic_flag_test_and_set_explicit(&memory_lock, memory_order_acquire)) { }
+    if (image->encoded != NULL) arena_give_back(&held->memory, image->encoded);
+    atomic_flag_clear_explicit(&memory_lock, memory_order_release);
+    if (held->image_memory != NULL) arena_free(&held->image_memory[index]);
+    image->encoded = NULL, image->encoded_size = 0, image->pixels = NULL;
+    image->data = NULL, image->data_size = 0, image->mip_count = 0;
+    held->image_done[index] = DONE_DECODED | DONE_COMPRESSED;
 }

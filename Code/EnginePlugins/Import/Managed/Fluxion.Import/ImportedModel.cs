@@ -222,6 +222,12 @@ public sealed unsafe class ImportedModel : IDisposable
     public void ProcessImage(int index, ImportFlags flags, int maxSize = 0) =>
         Native.Check(Native.ProcessImage(Scene, CheckedIndex(index, Scene->ImageCount), (uint)flags, (uint)Math.Max(maxSize, 0)));
 
+    /// <summary>Gives back one picture's memory once what is needed of it has been taken: its
+    /// <see cref="ModelImage.Encoded"/>, <see cref="ModelImage.Pixels"/> and <see cref="ModelImage.Data"/> are empty
+    /// after, with no mips, while its name, size and format stay. Not while the picture is processed, nor during
+    /// <see cref="FinishToon"/> or <see cref="Clips"/>.</summary>
+    public void ReleaseImage(int index) => Native.ReleaseImage(Scene, CheckedIndex(index, Scene->ImageCount));
+
     /// <summary>Finds an avatar's head once every mesh has its toon data.</summary>
     public void FinishToon() => Native.FinishToon(Scene);
 

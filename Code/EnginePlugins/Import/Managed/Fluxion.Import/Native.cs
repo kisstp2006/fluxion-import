@@ -377,6 +377,10 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial ImportStatus ProcessImage(Scene* scene, uint index, uint flags, uint maxSize);
 
+    [LibraryImport(Library, EntryPoint = "fx_import_release_image")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ReleaseImage(Scene* scene, uint index);
+
     [LibraryImport(Library, EntryPoint = "fx_import_finish_toon")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void FinishToon(Scene* scene);

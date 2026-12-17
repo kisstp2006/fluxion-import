@@ -194,6 +194,27 @@ foreach (var scene in new[] { "static", "skinned", "morphs", "animated" })
     True(borrowed.Meshes[0].Positions[2] == new Vector3(0, 1, 0), "a model read from borrowed bytes");
 }
 
+// A DDS picture inside a .gltf: its blocks inside its file, then given back, its size and format kept.
+{
+    const string Dds = "RERTIHwAAAAHEAIACAAAAAgAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAEAAAARFhUMQAA" +
+                       "AAAAAAAAAAAAAAAAAAAAAAAACBBAAAAAAAAAAAAAAAAAAAAAAAAA+AAAAAAAAAD4AAAAAAAAAPgAAAAAAAAA+AAAAAAAAA==";
+    var json = $$"""{"asset":{"version":"2.0"},"images":[{"uri":"data:image/vnd-ms.dds;base64,{{Dds}}"}]}""";
+    using var model = ImportedModel.Read(Encoding.UTF8.GetBytes(json));
+    var picture = model.Images[0];
+    True(picture.Format == TextureFormat.Bc1Srgb && picture.MipCount == 1 && picture.Data.SequenceEqual(picture.Encoded[^32..]), "a DDS picture's blocks in its file");
+    model.ReleaseImage(0);
+    True(picture.Encoded.IsEmpty && picture.Data.IsEmpty && picture.Pixels.IsEmpty && picture.MipCount == 0, "a picture given back");
+    True(picture.Width == 8 && picture.Height == 8 && picture.Format == TextureFormat.Bc1Srgb, "its size and format kept");
+    try
+    {
+        model.ReleaseImage(1);
+        True(false, "a picture past the last given back");
+    }
+    catch (ArgumentOutOfRangeException)
+    {
+    }
+}
+
 // A mesh made in code - a sphere, as the engine makes one - with its cluster levels: every coarser meshlet made from a
 // group a level finer, with an error above that group's, and refusals of what makes no mesh.
 {

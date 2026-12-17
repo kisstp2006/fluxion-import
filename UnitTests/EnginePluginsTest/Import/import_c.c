@@ -697,15 +697,15 @@ static void grid_lod(void)
     }
 }
 
-/* A DDS picture PICTURE_SIDE a side: `code` its four characters, `dxgi` its
+/* A DDS picture `side` a side: `code` its four characters, `dxgi` its
  * format after them where they say DX10, `mips` levels claimed and `whole`
  * of them there, every block `block`. */
-static bytes dds_of(const char *code, uint32_t dxgi, const uint8_t *block, uint32_t block_size, uint32_t mips, uint32_t whole)
+static bytes dds_of(uint32_t side, const char *code, uint32_t dxgi, const uint8_t *block, uint32_t block_size, uint32_t mips, uint32_t whole)
 {
     enum { WORDS = 32, CAPS_TEXTURE_MIPS = 0x401008, HEADER_FLAGS = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000, FOUR_CC = 0x4 };
     uint32_t header[WORDS] = { 0 };
     memcpy(&header[0], "DDS ", 4);
-    header[1] = 124, header[2] = HEADER_FLAGS, header[3] = header[4] = PICTURE_SIDE, header[7] = mips;
+    header[1] = 124, header[2] = HEADER_FLAGS, header[3] = header[4] = side, header[7] = mips;
     header[19] = 32, header[20] = FOUR_CC, header[27] = CAPS_TEXTURE_MIPS;
     memcpy(&header[21], code, 4);
     bytes out = { 0 };
@@ -715,7 +715,7 @@ static bytes dds_of(const char *code, uint32_t dxgi, const uint8_t *block, uint3
         put(&out, ten, sizeof ten);
     }
     for (uint32_t mip = 0; mip < whole; mip++) {
-        uint32_t side = PICTURE_SIDE >> mip ? PICTURE_SIDE >> mip : 1, blocks = ((side + 3) / 4) * ((side + 3) / 4);
+        uint32_t mip_side = side >> mip ? side >> mip : 1, blocks = ((mip_side + 3) / 4) * ((mip_side + 3) / 4);
         for (uint32_t at = 0; at < blocks; at++) put(&out, block, block_size);
     }
     return out;
@@ -734,7 +734,8 @@ static void dds_pictures(void)
         { "DXT3", 0, two_numbers, sizeof two_numbers, 4, 4, 0, FX_IMPORT_FORMAT_NONE, 0 },
     };
     for (size_t index = 0; index < sizeof cases / sizeof cases[0]; index++) {
-        bytes dds = dds_of(cases[index].code, cases[index].dxgi, cases[index].block, cases[index].block_size, cases[index].mips, cases[index].whole);
+        bytes dds = dds_of(PICTURE_SIDE, cases[index].code, cases[index].dxgi, cases[index].block, cases[index].block_size, cases[index].mips,
+                           cases[index].whole);
         uint32_t picture_view = 0;
         bytes glb = strip_glb(&dds, &picture_view);
         fx_import_scene *scene = read_model(&glb, 0);
@@ -761,11 +762,59 @@ static void dds_pictures(void)
             }
             FX_CHECK(misplaced == 0);
             FX_CHECK(picture->data_size == total && picture->mip_sizes[picture->mip_count - 1] == cases[index].block_size);
+            FX_CHECK(picture->data > picture->encoded && picture->data + picture->data_size <= picture->encoded + picture->encoded_size);
         }
         fx_import_free(scene);
         forget(&glb);
         forget(&dds);
     }
+}
+
+static unsigned fetched_released;
+
+static const uint8_t *fetch_dds(void *context, const char *uri, size_t *size)
+{
+    const bytes *file = context;
+    if (strcmp(uri, "red.dds") != 0) return NULL;
+    *size = file->length;
+    return file->data;
+}
+
+static void release_fetched(void *context, const uint8_t *bytes, size_t size)
+{
+    (void)context, (void)bytes, (void)size;
+    fetched_released++;
+}
+
+/* A picture beside a .gltf, large enough for memory of its own: kept once and
+ * the fetched bytes released at once, its blocks inside the file, and all of
+ * it given back, after which it is not made again. */
+static void picture_given_back(void)
+{
+    enum { SIDE = 512 };
+    static const uint8_t red[8] = { 0x00, 0xF8, 0, 0, 0, 0, 0, 0 };
+    static const char json[] = "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"red.dds\"}]}";
+    bytes dds = dds_of(SIDE, "DXT1", 0, red, sizeof red, 1, 1);
+    fx_import_options options = fx_import_default_options();
+    options.flags = FX_IMPORT_FETCH_IMAGES | FX_IMPORT_COMPRESS_IMAGES;
+    options.fetch = fetch_dds, options.release = release_fetched, options.fetch_context = &dds;
+    fx_import_scene *scene = NULL;
+    fetched_released = 0;
+    FX_REQUIRE(fx_import_read((const uint8_t *)json, sizeof json - 1, &options, &scene) == FX_IMPORT_OK && scene->image_count == 1);
+    const fx_import_image *picture = &scene->images[0];
+    FX_CHECK(fetched_released == 1 && picture->encoded != dds.data && picture->encoded_size == dds.length);
+    FX_CHECK(picture->encoded != NULL && memcmp(picture->encoded, dds.data, dds.length) == 0);
+    FX_CHECK(picture->format == FX_IMPORT_FORMAT_BC1_SRGB && picture->mip_count == 1 && picture->data_size == SIDE * SIDE / 2);
+    FX_CHECK(picture->data > picture->encoded && picture->data + picture->data_size == picture->encoded + picture->encoded_size);
+    fx_import_release_image(scene, 0);
+    FX_CHECK(picture->encoded == NULL && picture->encoded_size == 0 && picture->data == NULL && picture->data_size == 0 && picture->mip_count == 0);
+    FX_CHECK(picture->pixels == NULL && picture->width == SIDE && picture->height == SIDE && picture->format == FX_IMPORT_FORMAT_BC1_SRGB);
+    FX_REQUIRE(fx_import_process_image(scene, 0, FX_IMPORT_COMPRESS_IMAGES, 0) == FX_IMPORT_OK);
+    FX_CHECK(picture->data == NULL && picture->mip_count == 0);
+    fx_import_release_image(scene, 0);
+    fx_import_release_image(scene, 1);
+    fx_import_free(scene);
+    forget(&dds);
 }
 
 /* A mesh made in code, as the engine's boxes and spheres are: the swell in two
@@ -1351,6 +1400,7 @@ int main(int argc, char **argv)
     grid_lod();
     mesh_from_code();
     dds_pictures();
+    picture_given_back();
     vrm_avatar();
     vrma_motion();
     fbx_twins();

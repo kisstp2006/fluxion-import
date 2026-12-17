@@ -1043,7 +1043,7 @@ void gltf_read(import_context *context, const uint8_t *bytes, size_t size)
             reading.buffers[at] = data_uri(&reading, context->scratch, uri, &reading.buffer_sizes[at]);
         } else {
             size_t fetched = 0;
-            reading.buffers[at] = import_fetch(context, percent_decoded(context, uri), &fetched);
+            reading.buffers[at] = import_fetch(context, context->scratch, percent_decoded(context, uri), &fetched);
             if (reading.buffers[at] == NULL) bad(&reading);
             reading.buffer_sizes[at] = fetched;
         }
@@ -1066,6 +1066,7 @@ void gltf_read(import_context *context, const uint8_t *bytes, size_t size)
         const char *uri = json_string(json_get(given, "uri"), NULL);
         uint64_t length = 0;
         const uint8_t *stored = NULL;
+        bool fetched = false;
         if (buffer_view >= 0) {
             stored = view_bytes(&reading, buffer_view, &length);
         } else if (uri != NULL && strncmp(uri, "data:", 5) == 0) {
@@ -1074,15 +1075,16 @@ void gltf_read(import_context *context, const uint8_t *bytes, size_t size)
             const char *decoded = percent_decoded(context, uri);
             picture->uri = arena_text(context->keep, decoded, strlen(decoded));
             if (held->options.flags & FX_IMPORT_FETCH_IMAGES) {
-                size_t fetched = 0;
-                stored = import_fetch(context, decoded, &fetched);
-                length = fetched;
+                size_t fetched_length = 0;
+                stored = import_fetch(context, context->keep, decoded, &fetched_length);
+                length = fetched_length;
+                fetched = stored != NULL;
                 if (stored == NULL) import_note(context, "the picture %s did not read", decoded);
             }
         }
         if (stored != NULL) {
-            /* Inside the caller's bytes, which it lends: pointed at, not copied. */
-            bool lent = (held->options.flags & FX_IMPORT_BORROW_BYTES) && stored >= bytes && stored + length <= bytes + size;
+            /* Fetched into the scene's memory, or inside the caller's bytes, which it lends: pointed at, not copied. */
+            bool lent = fetched || ((held->options.flags & FX_IMPORT_BORROW_BYTES) && stored >= bytes && stored + length <= bytes + size);
             uint8_t *kept = lent ? NULL : KEEP_ARRAY(context, uint8_t, length + 1);
             if (kept != NULL) memcpy(kept, stored, (size_t)length);
             picture->encoded = lent ? stored : kept;

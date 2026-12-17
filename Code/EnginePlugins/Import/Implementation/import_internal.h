@@ -15,11 +15,13 @@
 
 /* ------------------------------------------------------------------ memory */
 
-/* Blocks freed all at once. A large allocation is a block of its own. */
+/* Blocks freed all at once. A large allocation is a block of its own, and
+ * may be given back before the rest. */
 typedef struct arena_block {
     struct arena_block *next;
     size_t size;
     size_t used;
+    bool alone;
 } arena_block;
 
 typedef struct arena {
@@ -29,6 +31,8 @@ typedef struct arena {
 void *arena_alloc(arena *memory, size_t size);
 void *arena_zalloc(arena *memory, size_t size);
 void arena_free(arena *memory);
+/* A large allocation given back on its own: false where pointer is none. */
+bool arena_give_back(arena *memory, const void *pointer);
 char *arena_text(arena *memory, const char *text, size_t length);
 char *arena_format(arena *memory, const char *format, ...);
 
@@ -105,8 +109,9 @@ void toon_mesh(import_context *context, uint32_t mesh_index);
 void toon_finish(import_context *context);
 void image_process(import_context *context, fx_import_image *image, uint32_t flags, uint32_t max_size);
 
-/* Fetching what a model names beside it. */
-const uint8_t *import_fetch(import_context *context, const char *uri, size_t *size);
+/* Fetching what a model names beside it, copied into `into`: a picture
+ * into the scene's memory, where it is kept, and a buffer into scratch. */
+const uint8_t *import_fetch(import_context *context, arena *into, const char *uri, size_t *size);
 
 /* zlib's deflate read into exactly `output_size` bytes: false where it is
  * broken or comes to another size. */

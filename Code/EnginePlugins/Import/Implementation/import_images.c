@@ -181,14 +181,13 @@ static void dds_take(import_context *context, fx_import_image *image, uint32_t m
         image->mip_sizes[mip - first] = (uint32_t)sizes[mip];
         total += sizes[mip];
     }
-    uint8_t *data = KEEP_ARRAY(context, uint8_t, total + 1);
-    memcpy(data, bytes + offsets[first], (size_t)total);
     image->width = width >> first ? width >> first : 1;
     image->height = height >> first ? height >> first : 1;
     image->format = format;
     image->mip_count = mips - first;
     image->data_size = total;
-    image->data = data;
+    /* The file is kept with the scene: its blocks are pointed at where they are. */
+    image->data = bytes + offsets[first];
 }
 
 /* ------------------------------------------------------------- the rest */

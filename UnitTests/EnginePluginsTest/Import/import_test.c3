@@ -91,6 +91,20 @@ fn void a_mesh_made_in_code_is_a_scene() @test
 	@expect_excuse(importer::mesh_scene(&input, importer::MESHLETS), importer::INVALID_ARGUMENT);
 }
 
+fn void a_picture_is_given_back() @test
+{
+	// A DDS eight texels a side of red blocks, inside the .gltf.
+	char[] gltf = `{"asset":{"version":"2.0"},"images":[{"uri":"data:image/vnd-ms.dds;base64,RERTIHwAAAAHEAIACAAAAAgAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAEAAAARFhUMQAAAAAAAAAAAAAAAAAAAAAAAAAACBBAAAAAAAAAAAAAAAAAAAAAAAAA+AAAAAAAAAD4AAAAAAAAAPgAAAAAAAAA+AAAAAAAAA=="}]}`;
+	importer::Scene* scene = importer::read(gltf)!!;
+	defer importer::free(scene);
+	importer::Image* picture = &scene.image_slice()[0];
+	assert(picture.format == BC1_SRGB && picture.mip_count == 1 && picture.data_size == 32);
+	assert(picture.data == picture.encoded + 128);
+	importer::release_image(scene, 0);
+	assert(picture.encoded == null && picture.data == null && picture.mip_count == 0);
+	assert(picture.width == 8 && picture.format == BC1_SRGB);
+}
+
 fn void refusals_are_excuses() @test
 {
 	char[] nonsense = "nothing at all";

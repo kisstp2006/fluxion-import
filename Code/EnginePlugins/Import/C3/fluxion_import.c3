@@ -664,6 +664,7 @@ extern fn CInt fx_import_read(char* bytes, usz size, Options* options, Scene** s
 extern fn CInt fx_import_mesh_scene(MeshInput* input, uint flags, Scene** scene);
 extern fn CInt fx_import_process_mesh(Scene* scene, uint index, uint flags);
 extern fn CInt fx_import_process_image(Scene* scene, uint index, uint flags, uint max_size);
+extern fn void fx_import_release_image(Scene* scene, uint index);
 extern fn void fx_import_finish_toon(Scene* scene);
 extern fn CInt fx_import_clips(Scene* scene, uint flags, int* human_bones, ZString* json, usz* length);
 extern fn void fx_import_free(Scene* scene);
@@ -731,6 +732,9 @@ fn void? process_mesh(Scene* scene, uint index, uint flags) => check(fx_import_p
 
 <* One picture decoded and compressed: DECODE_IMAGES, COMPRESS_IMAGES, KEEP_IMAGE_PIXELS. *>
 fn void? process_image(Scene* scene, uint index, uint flags, uint max_size = 0) => check(fx_import_process_image(scene, index, flags, max_size));
+
+<* Gives back one picture's bytes, pixels and data once they are taken; its name, size and format stay. *>
+fn void release_image(Scene* scene, uint index) => fx_import_release_image(scene, index);
 
 <* Finds an avatar's head once every mesh has its toon data. *>
 fn void finish_toon(Scene* scene) => fx_import_finish_toon(scene);

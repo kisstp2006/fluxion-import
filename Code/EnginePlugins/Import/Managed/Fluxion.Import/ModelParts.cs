@@ -191,7 +191,7 @@ public readonly unsafe struct ModelImage : IModelPart<ModelImage>
     public string? Uri => Native.TextOrNull(_image->Uri);
     public string MimeType => Native.Text(_image->MimeType);
     public ImageUsage Usage => _image->Usage;
-    /// <summary>As stored - PNG, JPEG, TGA...; empty for one not read.</summary>
+    /// <summary>As stored - PNG, JPEG, TGA, DDS...; empty for one not read or given back.</summary>
     public ReadOnlySpan<byte> Encoded => Spans.Of(_image->Encoded, _image->EncodedSize);
     /// <summary>Once decoded.</summary>
     public int Width => (int)_image->Width;
@@ -201,7 +201,7 @@ public readonly unsafe struct ModelImage : IModelPart<ModelImage>
         Spans.Of(_image->Pixels, (long)_image->Width * _image->Height * (Usage.HasFlag(ImageUsage.Hdr) ? Rgba32fBytes : Rgba8Bytes));
     public TextureFormat Format => _image->Format;
     public int MipCount => (int)_image->MipCount;
-    /// <summary>Every mip, the largest first.</summary>
+    /// <summary>Every mip, the largest first; a DDS picture's inside <see cref="Encoded"/>.</summary>
     public ReadOnlySpan<byte> Data => Spans.Of(_image->Data, (long)_image->DataSize);
 
     /// <summary>One level's bytes: 0 is the largest.</summary>

@@ -51,7 +51,10 @@ of that one mesh, with its tangents, meshlets and cluster levels.
 
 **Everything a scene holds is in one arena**, freed with it. A picture inside
 the file is copied out of the bytes it was read from, unless
-`FX_IMPORT_BORROW_BYTES` says those bytes outlive the scene.
+`FX_IMPORT_BORROW_BYTES` says those bytes outlive the scene; a picture fetched
+beside it is copied once, and a DDS picture's blocks are pointed at inside its
+file. `fx_import_release_image` gives a picture's bytes back early, once a
+renderer has made its own of them.
 
 **Files beside the model come through the caller.** A `.gltf`'s buffers and
 pictures, and an FBX's textures, are asked of `fetch` by the uri or path the

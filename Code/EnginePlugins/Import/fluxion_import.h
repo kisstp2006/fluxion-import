@@ -24,7 +24,8 @@
  * picture, and may run on any thread at once for different ones. With the
  * flags set in fx_import_read's options they are all done there.
  *
- * Everything in a scene is read-only and lives until fx_import_free. */
+ * Everything in a scene is read-only and lives until fx_import_free, but a
+ * picture's bytes, which fx_import_release_image gives back once taken. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -822,9 +823,18 @@ FX_IMPORT_API fx_import_status fx_import_process_mesh(fx_import_scene *scene, ui
 
 /* Decodes and compresses picture `index`: FX_IMPORT_DECODE_IMAGES,
  * FX_IMPORT_COMPRESS_IMAGES, FX_IMPORT_KEEP_IMAGE_PIXELS. Safe on any thread
- * at once for different pictures. */
+ * at once for different pictures. A DDS picture's data points into its
+ * encoded bytes. */
 FX_IMPORT_API fx_import_status fx_import_process_image(fx_import_scene *scene, uint32_t index, uint32_t flags,
                                                        uint32_t max_size);
+
+/* Gives back picture `index`'s bytes once the caller has taken what it
+ * needs of them: its encoded bytes where the scene holds its own copy, and
+ * its pixels and data. They are NULL after, with no mips, and the picture is
+ * processed no more; its name, uri, usage, size and format stay. Safe on any
+ * thread at once for different pictures, but not while that picture is
+ * processed, nor while the toon data or the clips are made. */
+FX_IMPORT_API void fx_import_release_image(fx_import_scene *scene, uint32_t index);
 
 /* Finds the head and fits its ellipsoid: after every mesh's toon data, for
  * an avatar. Done by fx_import_read with FX_IMPORT_TOON. */

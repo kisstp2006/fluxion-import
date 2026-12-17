@@ -563,22 +563,25 @@ static int32_t texture_image(fbx_reading *reading, fbx_object *texture)
     image.mime_type = mime_of(path);
     uint32_t size = 0;
     const uint8_t *bytes = video != NULL ? video_content(reading, video, &size) : NULL;
+    bool fetched = false;
     if (bytes == NULL && path[0] != 0) {
         char *uri = arena_text(context->keep, path, strlen(path));
         for (char *letter = uri; *letter != 0; letter++)
             if (*letter == '\\') *letter = '/';
         image.uri = uri;
         if (reading->context->scene->options.flags & FX_IMPORT_FETCH_IMAGES) {
-            size_t fetched = 0;
-            bytes = import_fetch(context, uri, &fetched);
-            if (bytes == NULL && absolute[0] != 0 && absolute != path) bytes = import_fetch(context, absolute, &fetched);
+            size_t length = 0;
+            bytes = import_fetch(context, context->keep, uri, &length);
+            if (bytes == NULL && absolute[0] != 0 && absolute != path) bytes = import_fetch(context, context->keep, absolute, &length);
             if (bytes == NULL) import_note(context, "the picture %s did not read", uri);
-            size = (uint32_t)fetched;
+            size = (uint32_t)length;
+            fetched = bytes != NULL;
         }
     }
     if (bytes != NULL) {
-        /* Inside the caller's bytes, which it lends: pointed at, not copied. */
-        bool lent = (context->scene->options.flags & FX_IMPORT_BORROW_BYTES) && bytes >= reading->bytes && bytes + size <= reading->bytes + reading->size;
+        /* Fetched into the scene's memory, or inside the caller's bytes, which it lends: pointed at, not copied. */
+        bool lent = fetched ||
+                    ((context->scene->options.flags & FX_IMPORT_BORROW_BYTES) && bytes >= reading->bytes && bytes + size <= reading->bytes + reading->size);
         uint8_t *kept = lent ? NULL : KEEP_ARRAY(context, uint8_t, size + 1);
         if (kept != NULL) memcpy(kept, bytes, size);
         image.encoded = lent ? bytes : kept;
