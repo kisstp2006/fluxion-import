@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* What reading a model costs, the best of several runs: the file read as
  * the Zig engine's bench reads it - document, meshes, avatar - then what

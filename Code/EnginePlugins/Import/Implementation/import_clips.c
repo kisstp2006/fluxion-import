@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* A scene's animations as an animation library - the `.anim` file the
  * engine plays, the same kind of asset as one keyed by hand:

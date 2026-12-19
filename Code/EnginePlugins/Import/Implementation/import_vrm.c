@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* A VRM's avatar, read from the glTF's document as VRM 1.0 says it: a
  * 1.0's from VRMC_vrm, VRMC_springBone and VRMC_node_constraint; a 0.x's

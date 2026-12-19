@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The C API from C. The models are written by the test itself - glTF, GLB,
  * a VRM avatar, a VRM animation, one FBX in both its encodings - and read
  * back; Blender's FBX test set, in the folder the first argument names, is

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* A picture decoded, halved until it fits the size asked, given its mips
  * and compressed by what the materials show it as: BC7 for colour (sRGB)

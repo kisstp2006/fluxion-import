@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* The scene's memory, failing, the read entry point and what every reader
  * leaves for after it: the skins' bones, the meshes' bounds, the pictures'

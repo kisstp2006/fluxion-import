@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """A binary FBX written again as ASCII, node for node: how the test set gets
 its ASCII files, which Blender does not write.
 

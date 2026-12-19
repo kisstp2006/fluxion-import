@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* Block compression, 4x4 pixels into 16 bytes:
  * - BC7 in mode 6: one line through RGBA, 7-bit endpoints and a shared

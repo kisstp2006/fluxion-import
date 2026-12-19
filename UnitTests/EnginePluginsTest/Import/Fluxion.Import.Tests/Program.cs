@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The C# binding against Blender's FBX test set and what the C tests check,
 // on JIT (`zig build test-managed`) and NativeAOT (`dotnet publish -p:PublishAot=true`).
 // An avatar of one's own is read when FLUXION_TEST_VRM names it.

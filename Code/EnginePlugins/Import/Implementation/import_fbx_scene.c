@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* An FBX 7.x scene, made glTF's: its models as nodes, their transforms
  * worked out as FBX works them - offsets, pivots, pre- and post-rotations,

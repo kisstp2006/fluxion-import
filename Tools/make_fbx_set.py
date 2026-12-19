@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """The FBX test set: four scenes made in Blender, each written as an FBX and
 as a glTF binary, which the C tests read and set beside each other.
 

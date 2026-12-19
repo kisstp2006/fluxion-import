@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 <*
  Fluxion Import for C3: glTF, VRM, VRM animations and FBX read into one
  scene of plain data, and what is made from it at import - meshlets and their

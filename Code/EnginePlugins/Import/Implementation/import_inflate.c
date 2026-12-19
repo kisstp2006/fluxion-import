@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* zlib's deflate, read back: what an FBX's compressed arrays are. Stored,
  * fixed and dynamic Huffman blocks, decoded by tables of nine bits with

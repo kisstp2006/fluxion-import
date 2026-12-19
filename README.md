@@ -202,9 +202,9 @@ kept here.
 
 ## Where it sits
 
-This is a library on the third tier of the Fluxion licence ladder:
-`BSD-2-Clause`. Fluxion Engine's Import plugin uses it to bring models into a
-project, and hands what it makes to the asset database by UUID.
+`MIT OR Apache-2.0`, at your option, as every Fluxion library is. Fluxion
+Engine's Import plugin uses it to bring models into a project, and hands what
+it makes to the asset database by UUID.
 
 ## Build
 
@@ -222,4 +222,4 @@ compiles it at -O0 with UBSan, for stepping through it.
 
 ## Licence
 
-BSD-2-Clause. See `LICENSE`.
+MIT OR Apache-2.0, at your option. See `LICENSE-MIT` and `LICENSE-APACHE`.

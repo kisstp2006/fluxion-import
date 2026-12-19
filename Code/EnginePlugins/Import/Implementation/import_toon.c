@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* What a toon look needs of a mesh, made once at import:
  * - outline normals: each vertex's normal averaged with those of every

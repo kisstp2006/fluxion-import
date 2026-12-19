@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* An FBX file's nodes: the binary form - records of a name, typed
  * properties and children, its arrays deflated - and the ASCII form, which

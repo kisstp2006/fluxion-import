@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /* A mesh cut into meshlets, each of one surface, grown triangle by
  * triangle from those that bring the fewest new vertices; and the cluster

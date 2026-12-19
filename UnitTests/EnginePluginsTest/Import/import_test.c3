@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The C3 module against Blender's FBX test set, through the structs it
 // mirrors. Run with `zig build test-c3 -Dc3c=<path to c3c>`.
 module fluxion::importer::tests;
