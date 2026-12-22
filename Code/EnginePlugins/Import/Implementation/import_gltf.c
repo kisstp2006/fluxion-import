@@ -548,8 +548,6 @@ static void read_mesh(reader *reading, const json_value *given, uint32_t index, 
     morph_list *moves = morph_count > 0 ? SCRATCH_ARRAY(context, morph_list, morph_count) : NULL;
     if (moves != NULL) memset(moves, 0, sizeof(morph_list) * morph_count);
     bool flat_morphs = false, morph_tangents = false, far_bone = false;
-    /* A primitive with no normals is read into scratch first, then made flat. */
-    uint32_t *corners = SCRATCH_ARRAY(context, uint32_t, index_total > 0 ? index_total : 1);
 
     for (uint32_t part = 0; part < primitives->count; part++) {
         const json_value *primitive = json_at(primitives, part);
@@ -667,9 +665,11 @@ static void read_mesh(reader *reading, const json_value *given, uint32_t index, 
         int32_t index_accessor = json_index(json_get(primitive, "indices"));
         view given_indices = index_accessor >= 0 ? view_of(reading, index_accessor) : positions;
         uint32_t corner_count = index_accessor >= 0 ? given_indices.count : given_count;
+        uint32_t *corners = SCRATCH_ARRAY(context, uint32_t, (size_t)corner_count + 1);
         for (uint32_t corner = 0; corner < corner_count; corner++)
             corners[corner] = index_accessor >= 0 ? view_uint(&given_indices, corner, 0) : corner;
-        uint32_t *into = has_normals ? mesh.indices + first : corners + corner_count;
+        /* A part with no normals has its triangles in scratch first, then is made flat. */
+        uint32_t *into = has_normals ? mesh.indices + first : SCRATCH_ARRAY(context, uint32_t, (size_t)made_indices + 1);
         uint32_t written = 0;
         if (mode == MODE_TRIANGLES) {
             for (uint32_t corner = 0; corner < made_indices; corner++) into[written++] = corners[corner];

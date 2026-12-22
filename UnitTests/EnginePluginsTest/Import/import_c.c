@@ -331,6 +331,35 @@ static void triangle_gltf(void)
     forget(&text);
 }
 
+/* Corners shared by the triangles of a part with no normals: each made a vertex of its own, where it was. */
+static void flat_indexed_gltf(void)
+{
+    static const float positions[12] = { -1, 5, -2, 3, 5, -2, 3, 5, 4, -1, 5, 4 };
+    static const uint16_t indices[6] = { 0, 2, 1, 0, 3, 2 };
+    uint8_t buffer[sizeof positions + sizeof indices];
+    memcpy(buffer, positions, sizeof positions);
+    memcpy(buffer + sizeof positions, indices, sizeof indices);
+    bytes text = { 0 };
+    say(&text, "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":%zu,\"uri\":\"data:application/octet-stream;base64,", sizeof buffer);
+    base64(&text, buffer, sizeof buffer);
+    say(&text, "\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":%zu},{\"buffer\":0,\"byteOffset\":%zu,\"byteLength\":%zu}],"
+               "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\",\"min\":[-1,5,-2],\"max\":[3,5,4]},"
+               "{\"bufferView\":1,\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"}],"
+               "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}",
+        sizeof positions, sizeof positions, sizeof indices);
+    fx_import_scene *scene = read_model(&text, 0);
+    FX_REQUIRE(scene->mesh_count == 1);
+    const fx_import_mesh *mesh = &scene->meshes[0];
+    FX_REQUIRE(mesh->vertex_count == 6 && mesh->index_count == 6);
+    for (uint32_t corner = 0; corner < 6; corner++) {
+        const float *place = mesh->positions + (size_t)mesh->indices[corner] * 3, *given = positions + (size_t)indices[corner] * 3;
+        FX_CHECK(place[0] == given[0] && place[1] == given[1] && place[2] == given[2]);
+        FX_CHECK(near(mesh->normals[mesh->indices[corner] * 3 + 1], 1, 1e-6f));
+    }
+    fx_import_free(scene);
+    forget(&text);
+}
+
 /* -------------------------- a skinned, morphed, animated GLB with a picture */
 
 static bytes strip_glb(const bytes *png, uint32_t *picture_view)
@@ -1396,6 +1425,7 @@ int main(int argc, char **argv)
 {
     detect_and_refuse();
     triangle_gltf();
+    flat_indexed_gltf();
     skinned_glb();
     grid_lod();
     mesh_from_code();
