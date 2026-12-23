@@ -184,7 +184,7 @@ internal static unsafe partial class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct Permission
     {
-        internal uint Said;
+        internal PermissionSaid Said;
         internal uint Value;
         internal byte* Text;
     }
@@ -223,9 +223,9 @@ internal static unsafe partial class Native
         internal byte* Name;
         internal int Preset;
         internal uint Binary;
-        internal uint OverrideBlink;
-        internal uint OverrideLookAt;
-        internal uint OverrideMouth;
+        internal AvatarOverride OverrideBlink;
+        internal AvatarOverride OverrideLookAt;
+        internal AvatarOverride OverrideMouth;
         internal uint MorphCount;
         internal uint ColorCount;
         internal uint TextureCount;
@@ -235,21 +235,22 @@ internal static unsafe partial class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    internal struct RangeMap
+    internal struct Spring
     {
-        internal float InputMax;
-        internal float OutputScale;
+        internal byte* Name;
+        internal uint JointCount;
+        internal uint GroupCount;
+        internal int Center;
+        internal AvatarSpringJoint* Joints;
+        internal uint* ColliderGroups;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    internal struct LookAt
+    internal struct ColliderGroup
     {
-        internal uint Expression;
-        internal Vector3 Offset;
-        internal RangeMap HorizontalInner;
-        internal RangeMap HorizontalOuter;
-        internal RangeMap VerticalDown;
-        internal RangeMap VerticalUp;
+        internal byte* Name;
+        internal uint ColliderCount;
+        internal uint* Colliders;
     }
 
     [InlineArray(HumanBoneCount)]
@@ -271,17 +272,17 @@ internal static unsafe partial class Native
         internal HumanBoneTable HumanBones;
         internal uint ExpressionCount;
         internal Expression* Expressions;
-        internal LookAt LookAt;
+        internal AvatarLook LookAt;
         internal uint AnnotationCount;
-        internal void* FirstPerson;
+        internal AvatarMeshView* FirstPerson;
         internal uint SpringCount;
-        internal void* Springs;
+        internal Spring* Springs;
         internal uint ColliderCount;
-        internal void* Colliders;
+        internal AvatarCollider* Colliders;
         internal uint ColliderGroupCount;
-        internal void* ColliderGroups;
+        internal ColliderGroup* ColliderGroups;
         internal uint ConstraintCount;
-        internal void* Constraints;
+        internal AvatarConstraint* Constraints;
         internal HeadShape Head;
     }
 

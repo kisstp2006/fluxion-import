@@ -325,22 +325,106 @@ public readonly unsafe struct ModelAvatar
     /// <summary>+Z for 1.0, -Z for 0.x.</summary>
     public Vector3 Front => _avatar->Front;
     public string Name => Native.Text(_avatar->Meta.Name);
-    public string[] Authors
-    {
-        get
-        {
-            var authors = new string[_avatar->Meta.AuthorCount];
-            for (var at = 0; at < authors.Length; at++) authors[at] = Native.Text(_avatar->Meta.Authors[at]);
-            return authors;
-        }
-    }
+    /// <summary>The avatar's own, as its author counts them.</summary>
+    public string AvatarVersion => Native.Text(_avatar->Meta.Version);
+    public string[] Authors => TextsOf(_avatar->Meta.Authors, _avatar->Meta.AuthorCount);
+    public string Copyright => Native.Text(_avatar->Meta.Copyright);
+    public string Contact => Native.Text(_avatar->Meta.Contact);
+    /// <summary>What it was made after.</summary>
+    public string[] References => TextsOf(_avatar->Meta.References, _avatar->Meta.ReferenceCount);
+    public string ThirdPartyLicenses => Native.Text(_avatar->Meta.ThirdPartyLicenses);
+    /// <summary>Into <see cref="ImportedModel.Images"/>, or <see cref="ImportedModel.None"/>.</summary>
+    public int Thumbnail => _avatar->Meta.Thumbnail;
     public string LicenseUrl => Native.Text(_avatar->Meta.LicenseUrl);
+    /// <summary>A 0.x's licence by name, or empty.</summary>
+    public string LicenseName => Native.Text(_avatar->Meta.LicenseName);
+    public string OtherLicenseUrl => Native.Text(_avatar->Meta.OtherLicenseUrl);
+    public string OtherPermissionUrl => Native.Text(_avatar->Meta.OtherPermissionUrl);
+
+    public AvatarPermission<AvatarUsers> Users => new(_avatar->Meta.AvatarPermission);
+    public AvatarPermission<AvatarCommerce> Commerce => new(_avatar->Meta.CommercialUsage);
+    public AvatarPermission<AvatarModification> Modification => new(_avatar->Meta.Modification);
+    public AvatarPermission<bool> ViolentUse => new(_avatar->Meta.AllowExcessivelyViolentUsage);
+    public AvatarPermission<bool> SexualUse => new(_avatar->Meta.AllowExcessivelySexualUsage);
+    public AvatarPermission<bool> PoliticalOrReligiousUse => new(_avatar->Meta.AllowPoliticalOrReligiousUsage);
+    public AvatarPermission<bool> AntisocialOrHatefulUse => new(_avatar->Meta.AllowAntisocialOrHateUsage);
+    public AvatarPermission<bool> Redistribution => new(_avatar->Meta.AllowRedistribution);
+    /// <summary>Whether it may be shown with no word of who made it.</summary>
+    public AvatarPermission<bool> UseWithoutCredit => new(_avatar->Meta.CreditNotation);
+
     /// <summary>A node for each of a person's bones, in <see cref="ImportedModel.HumanBoneName"/>'s order, or
     /// <see cref="ImportedModel.None"/>.</summary>
     public ReadOnlySpan<int> HumanBones => new(&_avatar->HumanBones, Native.HumanBoneCount);
     /// <summary>The presets first, in their order, then its own.</summary>
     public PartList<AvatarExpression> Expressions => new(_avatar->Expressions, (int)_avatar->ExpressionCount);
     public HeadShape Head => _avatar->Head;
+    public AvatarLook LookAt => _avatar->LookAt;
+    /// <summary>Who sees which node's mesh; those it does not name are <see cref="AvatarMeshKind.Auto"/>.</summary>
+    public ReadOnlySpan<AvatarMeshView> FirstPerson => Spans.Of(_avatar->FirstPerson, _avatar->AnnotationCount);
+    public PartList<AvatarSpring> Springs => new(_avatar->Springs, (int)_avatar->SpringCount);
+    public ReadOnlySpan<AvatarCollider> Colliders => Spans.Of(_avatar->Colliders, _avatar->ColliderCount);
+    public PartList<AvatarColliderGroup> ColliderGroups => new(_avatar->ColliderGroups, (int)_avatar->ColliderGroupCount);
+    /// <summary>In the order they are to be worked out.</summary>
+    public ReadOnlySpan<AvatarConstraint> Constraints => Spans.Of(_avatar->Constraints, _avatar->ConstraintCount);
+
+    private static string[] TextsOf(byte** items, uint count)
+    {
+        var texts = new string[count];
+        for (var at = 0; at < texts.Length; at++) texts[at] = Native.Text(items[at]);
+        return texts;
+    }
+}
+
+/// <summary>What a VRM says of one thing it may allow.</summary>
+public readonly unsafe struct AvatarPermission<T> where T : unmanaged
+{
+    private readonly Native.Permission _permission;
+
+    internal AvatarPermission(Native.Permission permission) => _permission = permission;
+
+    public PermissionSaid Said => _permission.Said;
+    /// <summary>What it allows: the least there is for one it has not, null where it says nothing.</summary>
+    public T? Value
+    {
+        get
+        {
+            if (Said == PermissionSaid.Nothing) return null;
+            var value = Said == PermissionSaid.Known ? _permission.Value : 0;
+            return *(T*)&value;
+        }
+    }
+    /// <summary>An unknown one as the file spells it, or empty.</summary>
+    public string Text => Native.Text(_permission.Text);
+}
+
+/// <summary>Joints that swing together, each before those it carries.</summary>
+public readonly unsafe struct AvatarSpring : IModelPart<AvatarSpring>
+{
+    private readonly Native.Spring* _spring;
+
+    internal AvatarSpring(Native.Spring* spring) => _spring = spring;
+
+    static AvatarSpring IModelPart<AvatarSpring>.At(void* items, int index) => new((Native.Spring*)items + index);
+
+    public string Name => Native.Text(_spring->Name);
+    /// <summary>The node it swings with, or <see cref="ImportedModel.None"/> for the world.</summary>
+    public int Center => _spring->Center;
+    public ReadOnlySpan<AvatarSpringJoint> Joints => Spans.Of(_spring->Joints, _spring->JointCount);
+    /// <summary>Into <see cref="ModelAvatar.ColliderGroups"/>.</summary>
+    public ReadOnlySpan<uint> ColliderGroups => Spans.Of(_spring->ColliderGroups, _spring->GroupCount);
+}
+
+public readonly unsafe struct AvatarColliderGroup : IModelPart<AvatarColliderGroup>
+{
+    private readonly Native.ColliderGroup* _group;
+
+    internal AvatarColliderGroup(Native.ColliderGroup* group) => _group = group;
+
+    static AvatarColliderGroup IModelPart<AvatarColliderGroup>.At(void* items, int index) => new((Native.ColliderGroup*)items + index);
+
+    public string Name => Native.Text(_group->Name);
+    /// <summary>Into <see cref="ModelAvatar.Colliders"/>.</summary>
+    public ReadOnlySpan<uint> Colliders => Spans.Of(_group->Colliders, _group->ColliderCount);
 }
 
 public readonly unsafe struct AvatarExpression : IModelPart<AvatarExpression>
@@ -356,6 +440,9 @@ public readonly unsafe struct AvatarExpression : IModelPart<AvatarExpression>
     /// <summary>In <see cref="ImportedModel.PresetName"/>'s order, or <see cref="ImportedModel.None"/>.</summary>
     public int Preset => _expression->Preset;
     public bool Binary => _expression->Binary != 0;
+    public AvatarOverride OverrideBlink => _expression->OverrideBlink;
+    public AvatarOverride OverrideLookAt => _expression->OverrideLookAt;
+    public AvatarOverride OverrideMouth => _expression->OverrideMouth;
     public ReadOnlySpan<ExpressionMorph> Morphs => Spans.Of(_expression->Morphs, _expression->MorphCount);
 }
 

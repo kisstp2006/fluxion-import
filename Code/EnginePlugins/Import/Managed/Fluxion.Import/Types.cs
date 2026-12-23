@@ -398,6 +398,110 @@ public struct HeadShape
     public Vector3 Radii;
 }
 
+/// <summary>What a VRM says of one thing it may allow.</summary>
+public enum PermissionSaid : uint
+{
+    /// <summary>One of the values its VRM version has, or that version's own where the file is silent.</summary>
+    Known,
+    /// <summary>Something its VRM version has not: it allows nothing.</summary>
+    Unknown,
+    /// <summary>Nothing: VRM 0.x has no such permission.</summary>
+    Nothing,
+}
+
+/// <summary>Who may wear an avatar.</summary>
+public enum AvatarUsers : uint { OnlyAuthor, OnlySeparatelyLicensed, Everyone }
+
+/// <summary>What an avatar may be used for, each what those before it are and more.</summary>
+public enum AvatarCommerce : uint { PersonalNonProfit, PersonalProfit, Corporation }
+
+/// <summary>Whether an avatar may be changed, and the changed one given on.</summary>
+public enum AvatarModification : uint { Prohibited, Allowed, AllowedAndRedistributed }
+
+/// <summary>What an expression does to the blink, the look or the mouth while it is drawn.</summary>
+public enum AvatarOverride : uint { None, Block, Blend }
+
+/// <summary>Who sees a mesh of an avatar: found by the bones it hangs from, all, all but its own eyes, or only those.</summary>
+public enum AvatarMeshKind : uint { Auto, Both, ThirdPersonOnly, FirstPersonOnly }
+
+public enum AvatarConstraintKind : uint { Roll, Aim, Rotation }
+
+public enum AvatarAxis : uint { PositiveX, NegativeX, PositiveY, NegativeY, PositiveZ, NegativeZ }
+
+/// <summary>How far eyes go for what is so many degrees off: up to <see cref="InputMax"/>, as far as
+/// <see cref="OutputScale"/>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarRange
+{
+    public float InputMax;
+    public float OutputScale;
+}
+
+/// <summary>How an avatar looks at things.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarLook
+{
+    private readonly uint _byExpression;
+    /// <summary>Its eyes from its head bone, in the model's space at rest.</summary>
+    public Vector3 Offset;
+    public AvatarRange HorizontalInner;
+    public AvatarRange HorizontalOuter;
+    public AvatarRange VerticalDown;
+    public AvatarRange VerticalUp;
+
+    /// <summary>Whether it makes its look expressions, rather than turn its eye bones.</summary>
+    public readonly bool ByExpression => _byExpression != 0;
+}
+
+/// <summary>Who sees the mesh of a node.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarMeshView
+{
+    public uint Node;
+    public AvatarMeshKind Kind;
+}
+
+/// <summary>A node that swings, and how.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarSpringJoint
+{
+    public uint Node;
+    /// <summary>The node it swings to, or <see cref="ImportedModel.None"/> for a point 7 cm past it, along the way from
+    /// its parent.</summary>
+    public int Tail;
+    public float HitRadius;
+    public float Stiffness;
+    public float GravityPower;
+    public Vector3 GravityDirection;
+    public float Drag;
+}
+
+/// <summary>What keeps springs out: a ball at <see cref="Offset"/> from its node, or a capsule from there to
+/// <see cref="Tail"/>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarCollider
+{
+    public uint Node;
+    private readonly uint _capsule;
+    public Vector3 Offset;
+    public float Radius;
+    public Vector3 Tail;
+
+    public readonly bool IsCapsule => _capsule != 0;
+}
+
+/// <summary>A node turned by another.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct AvatarConstraint
+{
+    public uint Node;
+    public AvatarConstraintKind Kind;
+    public uint Source;
+    /// <summary>What a roll is about: X, Y or Z; what an aim points: any.</summary>
+    public AvatarAxis Axis;
+    public float Weight;
+}
+
 /// <summary>A morph an expression draws, and how far.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct ExpressionMorph
