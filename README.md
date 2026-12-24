@@ -220,6 +220,10 @@ zig build bench -- --fbx <file.fbx> <file.glb>   # an FBX set beside Blender's g
 The C core is compiled optimised even in a Debug build. `-Dc-debug=true`
 compiles it at -O0 with UBSan, for stepping through it.
 
+On an x86-64 computer it is built for processors with AVX2 and FMA (x86-64-v3),
+whichever computer that is. `-Dcpu=` names another, `-Dcpu=native` its own; with
+`-Dtarget=` alone it is the plainest of that kind.
+
 ## Licence
 
 MIT OR Apache-2.0, at your option. See `LICENSE-MIT` and `LICENSE-APACHE`.
